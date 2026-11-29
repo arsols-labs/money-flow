@@ -1,4 +1,5 @@
 // Pure helper functions for MCP Access & Audit
+import { readStorageItem, writeStorageItem } from './storage';
 
 export const MCP_SECTIONS_STORAGE_KEY = 'mf_mcp_access_sections_v1';
 
@@ -8,11 +9,10 @@ export const DEFAULT_MCP_SECTIONS_STATE = {
   auditOpen: true,
 };
 
-export function loadMcpSectionsState(storage = (typeof localStorage !== 'undefined' ? localStorage : null)) {
-  if (!storage) return { ...DEFAULT_MCP_SECTIONS_STATE };
+export function loadMcpSectionsState(storage) {
+  const raw = readStorageItem(MCP_SECTIONS_STORAGE_KEY, storage);
+  if (!raw) return { ...DEFAULT_MCP_SECTIONS_STATE };
   try {
-    const raw = storage.getItem(MCP_SECTIONS_STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_MCP_SECTIONS_STATE };
     const parsed = JSON.parse(raw);
     return {
       passkeysOpen: parsed.passkeysOpen !== false,
@@ -24,11 +24,8 @@ export function loadMcpSectionsState(storage = (typeof localStorage !== 'undefin
   }
 }
 
-export function saveMcpSectionsState(state, storage = (typeof localStorage !== 'undefined' ? localStorage : null)) {
-  if (!storage) return;
-  try {
-    storage.setItem(MCP_SECTIONS_STORAGE_KEY, JSON.stringify(state));
-  } catch {}
+export function saveMcpSectionsState(state, storage) {
+  writeStorageItem(MCP_SECTIONS_STORAGE_KEY, JSON.stringify(state), storage);
 }
 
 export function isWriteTool(toolName) {

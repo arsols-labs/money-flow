@@ -562,7 +562,7 @@ describe('REST API, settings, and backup parity for cron schedule', () => {
 describe('MCP parity for cron_schedule_get, cron_schedule_set, and setting_set', () => {
   it('enforces scopes, two-step MRTR, auto_confirm, write-only redaction, and validation', async () => {
     const readDenied = await callMcp('cron_schedule_get', {}, ['write']);
-    expect(readDenied.error.code).toBe(-32001);
+    expect(readDenied.error.code).toBe(-32302);
 
     const initial = await callMcp('cron_schedule_get', {}, ['read']);
     expect(initial.result.isError).not.toBe(true);
@@ -576,7 +576,7 @@ describe('MCP parity for cron_schedule_get, cron_schedule_set, and setting_set',
       timezone: 'Europe/Belgrade',
       idempotency_key: 'mcp-cron-ro',
     }, ['read']);
-    expect(writeDenied.error.code).toBe(-32001);
+    expect(writeDenied.error.code).toBe(-32302);
 
     // Invalid timezone rejected before MRTR
     const badTz = await callMcp('cron_schedule_set', {
@@ -592,11 +592,12 @@ describe('MCP parity for cron_schedule_get, cron_schedule_set, and setting_set',
     });
     expect(emptyArgs.result.isError).toBe(true);
 
-    // Two-step MRTR flow
+    // Two-step MRTR flow (explicit opt-in via auto_confirm: false)
     const preview = await callMcp('cron_schedule_set', {
       timezone: 'europe/belgrade',
       fx_auto_update_hour: 8,
       recurring_auto_skip_hour: 1,
+      auto_confirm: false,
       idempotency_key: 'mcp-cron-mrtr',
     });
     expect(preview.result.structuredContent.resultType).toBe('input_required');

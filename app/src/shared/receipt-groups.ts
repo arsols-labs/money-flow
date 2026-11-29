@@ -83,9 +83,12 @@ export interface ManualGroupRow {
 }
 
 export interface MembershipClaim {
+  id?: number;
   order_id: number;
   receipt_key: string;
   ledger_epoch: string;
+  role?: string | null;
+  label?: string | null;
 }
 
 /** Extracts a valid YYYY-MM-DD calendar date from a date or timestamp string. */
@@ -423,13 +426,25 @@ export function tokenFromOperationKey(receiptKey: string): string | null {
   return receiptKey.slice(3);
 }
 
+export function claimedOperationTokensFromKeys(keys: Iterable<string>): Set<string> {
+  const tokens = new Set<string>();
+  for (const key of keys) {
+    const token = tokenFromOperationKey(key);
+    if (token) tokens.add(token);
+  }
+  return tokens;
+}
+
 interface IndexedCards {
   byPfr: Map<string, FiscalReceiptGroup[]>;
   byToken: Map<string, FiscalReceiptGroup>;
 }
 
-function indexCards(operations: ReceiptIdentityOperation[]): IndexedCards {
-  const cards = groupFiscalReceipts(operations);
+function indexCards(operations: ReceiptIdentityOperation[], claimedTokens?: ReadonlySet<string>): IndexedCards {
+  const cards = groupFiscalReceipts(
+    operations,
+    claimedTokens && claimedTokens.size > 0 ? { claimedOperationTokens: claimedTokens } : undefined,
+  );
   const byPfr = new Map<string, FiscalReceiptGroup[]>();
   const byToken = new Map<string, FiscalReceiptGroup>();
   const tokenById = new Map<number, string | null>();
@@ -518,11 +533,14 @@ export function projectManualGroup(
     const normalized = normalizeCode(code);
     if (normalized) ratesMap.set(normalized, rate);
   }
-  const indexed = indexCards(operations);
   const mine = members
     .filter((member) => member.order_id === order.id)
     .slice()
     .sort((a, b) => a.receipt_key.localeCompare(b.receipt_key));
+  const indexed = indexCards(
+    operations,
+    claimedOperationTokensFromKeys(mine.map((member) => member.receipt_key)),
+  );
   const resolvedCards: FiscalReceiptGroup[] = [];
   const receipts: ReceiptGroupMemberView[] = mine.map((member) => {
     if (currentEpoch === null || member.ledger_epoch !== currentEpoch) {

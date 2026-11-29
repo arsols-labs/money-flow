@@ -26,7 +26,7 @@ export const RU_MONTHS = [
 ];
 
 // Thousands-separator spaces a user may paste in.
-const SPACE_CHARS = /[\s  ]/g;
+const SPACE_CHARS = /[\s\u00A0\u202F]/g;
 
 /**
  * A user string ("19,99", " 1 200.5 ") into integer minor units.

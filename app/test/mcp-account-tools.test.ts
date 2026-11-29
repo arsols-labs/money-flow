@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import mcpApp from '../src/worker/mcp-server';
 import type { Env } from '../src/worker/types';
 import { normalizeAlias } from '../src/worker/account-aliases';
+import { NO_AUTO_CONFIRM_WRITE_TOOLS } from '../src/shared/mcp-write-policy';
 import { seedAllTestRules } from './seed-test-rules';
 
 const typedEnv = env as unknown as Env;
@@ -21,9 +22,11 @@ async function call(name: string, args: Record<string, unknown>, scopes: string[
 }
 
 async function confirm(name: string, args: Record<string, unknown>) {
-  const first = await call(name, args);
+  const step1Args = NO_AUTO_CONFIRM_WRITE_TOOLS.has(name) ? args : { ...args, auto_confirm: false };
+  const first = await call(name, step1Args);
   expect(first.result.isError).toBeFalsy();
   expect(first.result.structuredContent.resultType).toBe('input_required');
+  expect(JSON.parse(first.result.content[0].text).requestState).toBe(first.result.structuredContent.requestState);
   const second = await call(name, { ...args, requestState: first.result.structuredContent.requestState });
   return { first, second };
 }
@@ -201,8 +204,10 @@ describe.each(cases)('MCP write tool $tool', ({ tool, setup, altArgs, check, unc
 
   it('writes nothing on the first call, then writes once on confirm with the client id audited', async () => {
     const args = { ...(await setup()), idempotency_key: `ok-${tool}` };
-    const first = await call(tool, args);
+    const step1Args = NO_AUTO_CONFIRM_WRITE_TOOLS.has(tool) ? args : { ...args, auto_confirm: false };
+    const first = await call(tool, step1Args);
     expect(first.result.structuredContent.resultType).toBe('input_required');
+    expect(JSON.parse(first.result.content[0].text).requestState).toBe(first.result.structuredContent.requestState);
     expect(first.result.structuredContent.description).toMatch(ASCII_ONLY);
     await unchanged(args);
 

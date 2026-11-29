@@ -1,4 +1,4 @@
-import { DEFAULT_WORKER_NAME, LOCAL_CONFIG_NAME } from './constants.mjs';
+import { DEFAULT_WORKER_NAME, LOCAL_CONFIG_NAME, MIN_NODE_LABEL } from './constants.mjs';
 
 const HELP_TEXT = `Money Flow v2 — Cloudflare setup
 
@@ -42,7 +42,7 @@ then runs npm install here and continues with npx wrangler (no global Wrangler).
 --yes fails closed if dependencies are missing (prints: npm install)
 or if Wrangler is not logged in (prints: npx wrangler login).
 On a TTY without --yes, setup can run npx wrangler login for you.
-Node.js 20+ is required (https://nodejs.org/).
+Node.js ${MIN_NODE_LABEL} is required (https://nodejs.org/).
 SETUP_SEED_DEMO=yes|no also skips the prompt when the flags are omitted.
 On a TTY, an existing wrangler.local.jsonc shows that local config is
 in use, that re-runs reuse the same D1 / KV / Worker, and how to start

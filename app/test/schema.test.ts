@@ -6,6 +6,7 @@
 // is written wrong and never fires.
 import { env } from 'cloudflare:test';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { COMPONENT_TYPES, ORDER_TOTAL_SOURCES } from '../src/shared/purchase-orders';
 
 const EXPECTED_TABLES = [
   'account_aliases',
@@ -14,8 +15,10 @@ const EXPECTED_TABLES = [
   'fx_rates',
   'import_batches',
   'imported_receipt_items',
+  'integrity_guard',
   'mcp_audit_log',
   'oauth_clients',
+  'oauth_consent_nonces',
   'oauth_consents',
   'oauth_tokens',
   'operation_fulfillment_links',
@@ -50,6 +53,7 @@ const EXPECTED_INDEXES = [
   'idx_mcp_audit_log_client_id',
   'idx_mcp_audit_log_created_at',
   'idx_mcp_audit_log_idempotency',
+  'idx_oauth_consent_nonces_expires_at',
   'idx_oauth_consents_client_id',
   'idx_oauth_tokens_client_id',
   'idx_operation_fulfillment_planned_item',
@@ -85,6 +89,12 @@ const EXPECTED_INDEXES = [
   'idx_statement_templates_used_batch',
 ];
 
+const EXPECTED_TRIGGERS = [
+  'trg_operations_guard_claimed_identity_update',
+  'trg_operations_mint_receipt_token',
+  'trg_operations_release_membership_on_delete',
+];
+
 const NOW = '2026-08-09T12:00:00Z';
 
 // Storage isolation in @cloudflare/vitest-plugin is per test FILE, not per test:
@@ -94,6 +104,7 @@ const NOW = '2026-08-09T12:00:00Z';
 beforeEach(async () => {
   await env.DB.batch([
     env.DB.prepare('DELETE FROM mcp_audit_log'),
+    env.DB.prepare('DELETE FROM oauth_consent_nonces'),
     env.DB.prepare('DELETE FROM oauth_tokens'),
     env.DB.prepare('DELETE FROM oauth_consents'),
     env.DB.prepare('DELETE FROM oauth_clients'),
@@ -193,8 +204,32 @@ describe('schema inventory', () => {
     expect(indexes).toEqual(EXPECTED_INDEXES);
   });
 
-  it('creates no triggers — the spec requires their absence', async () => {
-    expect(await names(`SELECT name FROM sqlite_master WHERE type = 'trigger'`)).toEqual([]);
+  it('contains only the expected triggers', async () => {
+    expect(await names(`SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name`)).toEqual(EXPECTED_TRIGGERS);
+  });
+
+  it('keeps SQL CHECK constraints in sync with shared purchase-order and receipt enums', async () => {
+    const ddlFor = async (table: string): Promise<string> => {
+      const row = await env.DB.prepare(
+        `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?`,
+      )
+        .bind(table)
+        .first<{ sql: string }>();
+      expect(row?.sql).toBeTruthy();
+      return row!.sql;
+    };
+
+    const poSql = await ddlFor('purchase_orders');
+    for (const source of ORDER_TOTAL_SOURCES) {
+      expect(poSql).toContain(`'${source}'`);
+    }
+
+    const pocSql = await ddlFor('purchase_order_components');
+    const membershipSql = await ddlFor('receipt_membership');
+    for (const role of COMPONENT_TYPES) {
+      expect(pocSql).toContain(`'${role}'`);
+      expect(membershipSql).toContain(`'${role}'`);
+    }
   });
 
   it('passes quick_check and foreign_key_check', async () => {
@@ -1900,6 +1935,15 @@ describe('operations — table rebuild by migration 0011', () => {
       await expectRejected(
         `INSERT INTO oauth_tokens (id, client_id, scopes)
          VALUES ('token-bad', 'unknown-client', '["read"]')`,
+      );
+    });
+
+    it('enforces primary key uniqueness on oauth_consent_nonces', async () => {
+      await env.DB.prepare(
+        `INSERT INTO oauth_consent_nonces (nonce_key, expires_at) VALUES ('consent_once:abc', 9999999999)`,
+      ).run();
+      await expectRejected(
+        `INSERT INTO oauth_consent_nonces (nonce_key, expires_at) VALUES ('consent_once:abc', 9999999999)`,
       );
     });
   });

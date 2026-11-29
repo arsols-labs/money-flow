@@ -36,17 +36,18 @@ export const OAUTH_REFRESH_TOKEN_TTL_SECONDS = 90 * 24 * 60 * 60;
 export const OAUTH_GRANT_ID_LOG_PREFIX_LENGTH = 8;
 
 const LOOPBACK_REDIRECT_HOSTS = new Set(['127.0.0.1', 'localhost']);
-const GOOGLE_ACCOUNT_LINKING_HOSTS = new Set([
+const GOOGLE_OAUTH_REDIRECT_HOSTS = new Set([
   'oauth-redirect.googleusercontent.com',
-  'developers.google.com',
-  'gemini.google.com',
+  'oauth-redirect-sandbox.googleusercontent.com',
+  'oauth-redirect-test.googleusercontent.com',
 ]);
 
 /**
  * Gemini / Google Account Linking and RFC 8252 loopback clients may present a
  * redirect_uri that was not in the client's original registration. Only exact
- * parsed hosts are trusted — never a raw string prefix. `http://127.0.0.1:80@evil`
- * must not be treated as loopback (userinfo / open-redirect).
+ * parsed hosts and documented Google Account Linking path prefixes are trusted —
+ * never a raw string prefix. `http://127.0.0.1:80@evil` must not be treated as
+ * loopback (userinfo / open-redirect).
  */
 /** RFC 8252: only the loopback port may vary; scheme, hostname, path, and query stay fixed. */
 export function isLoopbackPortVariant(registered: string, requested: string): boolean {
@@ -92,7 +93,13 @@ export function isTrustedOAuthRedirectUri(redirectUri: string): boolean {
     if (host === 'developers.google.com') {
       return url.pathname === '/oauthredirect' || url.pathname.startsWith('/oauthredirect/');
     }
-    return GOOGLE_ACCOUNT_LINKING_HOSTS.has(host);
+    if (GOOGLE_OAUTH_REDIRECT_HOSTS.has(host)) {
+      return (
+        (url.pathname.startsWith('/r/') && url.pathname.length > 3)
+        || (url.pathname.startsWith('/a/') && url.pathname.length > 3)
+      );
+    }
+    return host === 'gemini.google.com';
   }
   return false;
 }
@@ -543,6 +550,42 @@ export async function revokeOAuthClientTokensInDb(db: D1Database, clientId: stri
     )
     .bind(clientId)
     .run();
+}
+
+/**
+ * Atomically claims a single-use consent CSRF nonce in D1 via PRIMARY KEY conflict.
+ * Returns true if this request won the claim, false if already claimed.
+ * Throws on D1 error so callers fail closed.
+ */
+export async function claimConsentOnce(
+  db: D1Database,
+  nonceKey: string,
+  ttlSeconds: number,
+  nowSec: number = Math.ceil(Date.now() / 1000),
+): Promise<boolean> {
+  const result = await db
+    .prepare('INSERT OR IGNORE INTO oauth_consent_nonces (nonce_key, expires_at) VALUES (?, ?)')
+    .bind(nonceKey, nowSec + ttlSeconds)
+    .run();
+  return Number(result.meta?.changes ?? 0) === 1;
+}
+
+/**
+ * Releases a claimed consent nonce when authorization completion or grant recording fails,
+ * allowing the same consent form to be retried.
+ */
+export async function releaseConsentOnce(db: D1Database, nonceKey: string): Promise<void> {
+  await db.prepare('DELETE FROM oauth_consent_nonces WHERE nonce_key = ?').bind(nonceKey).run();
+}
+
+/**
+ * Removes expired consent nonces to keep `oauth_consent_nonces` bounded.
+ */
+export async function pruneExpiredConsentNonces(
+  db: D1Database,
+  nowSec: number = Math.floor(Date.now() / 1000),
+): Promise<void> {
+  await db.prepare('DELETE FROM oauth_consent_nonces WHERE expires_at <= ?').bind(nowSec).run();
 }
 
 export { AuthorizationError, type AuthRequest, type OAuthHelpers };

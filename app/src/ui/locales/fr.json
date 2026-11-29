@@ -1047,6 +1047,9 @@
       "providerOrderId": "N° de commande",
       "create": "Créer la commande",
       "heading": "{{provider}} {{orderId}}",
+      "titleWithPlace": "Commande {{provider}} chez {{place}}",
+      "titleFallback": "Commande {{provider}}",
+      "detailsId": "Commande #{{id}}",
       "unknownTotal": "Total de commande : inconnu",
       "declaredTotal": "Total de commande : {{amount}} ({{source}})",
       "posted": "Comptabilisé : {{amount}}",
@@ -1080,6 +1083,7 @@
       "reason": {
         "epoch_changed": "Lien d’un livre plus ancien, non compté",
         "pfr_missing": "Aucun document fiscal avec ce PFR",
+        "op_missing": "L’opération liée est absente du livre",
         "conflict": "Ce document est aussi lié à une autre commande et n’est pas compté"
       },
       "componentType": {
@@ -1441,11 +1445,13 @@
     "DOCUMENT_ALREADY_IN_ORDER": "Ce document fiscal est déjà dans une commande",
     "COMPONENT_DUPLICATE": "Ce composant attendu est déjà sur la commande",
     "ORDER_NOT_FOUND": "Commande introuvable",
+    "ORDER_STALE": "La commande a changé simultanément ; rechargez-la et réessayez avec la révision actuelle",
     "COMPONENT_NOT_FOUND": "Composant de commande introuvable",
     "ORDER_FIELD_INVALID": "Le champ de commande {{field}} est invalide",
     "BACKUP_EPOCH_INCONSISTENT": "Les liens de commande de la sauvegarde ne correspondent pas à l’époque du livre",
     "ORDER_GROUPINGS_REMOVAL_UNCONFIRMED": "Cette sauvegarde n’a pas de regroupements. Confirmez le retrait de {{orders}} regroupements ({{components}} liens).",
     "RECEIPT_ALREADY_GROUPED": "Ce reçu est déjà dans un groupe",
+    "RECEIPT_IN_GROUP": "Cette opération appartient à un groupe de reçus ou à une commande ; modifiez ou détachez d’abord le regroupement",
     "STALE_RECEIPT": "Ce reçu n’est plus le document qui avait été choisi",
     "IDEMPOTENCY_CONFLICT": "Cette clé d’idempotence a déjà servi pour une autre demande",
     "RECEIPT_GROUP_NOT_FOUND": "Groupe de reçus introuvable",
@@ -1555,5 +1561,16 @@
       "pdf_layouts": "Mises en page PDF",
       "recurring_policies": "Politiques récurrentes"
     }
+  },
+  "aiActions": {
+    "attachContext": "Joindre",
+    "askAssistant": "Demander à l'IA",
+    "contextSent": "Ajouté",
+    "messageSent": "Envoyé",
+    "failed": "Action indisponible"
+  },
+  "mcp": {
+    "fullscreen": "Plein écran",
+    "exitFullscreen": "Quitter le plein écran"
   }
 }

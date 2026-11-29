@@ -62,6 +62,7 @@ export interface FiscalReceiptOperation {
   comment: string | null;
   receipt_url: string | null;
   fiscal_receipt_id: string | null;
+  receipt_identity_token?: string | null;
   account_name?: string | null;
   currency?: string | null;
 }
@@ -142,18 +143,25 @@ function buildGroup(params: {
   };
 }
 
+export interface GroupFiscalReceiptsOptions {
+  claimedOperationTokens?: ReadonlySet<string>;
+}
+
 /**
  * Group operations into fiscal-document cards for Data → Receipts.
  *
  * Primary key is a stored `fiscal_receipt_id` (PFR). Fallback without PFR is
- * one card per operation, and only when `receipt_url` is present — a weaker
- * "document without PFR" bucket. Operations with neither stay out. Transfers
- * stay out. No fake PFR is invented. Store+date+account rollup is Analytics
- * visit grouping and is intentionally not used here.
+ * one card per operation when `receipt_url` is present or its `receipt_identity_token`
+ * is actively claimed by a group or purchase order. Unclaimed operations with
+ * neither PFR nor URL stay out. Transfers stay out. No fake PFR is invented.
  */
-export function groupFiscalReceipts(operations: FiscalReceiptOperation[]): FiscalReceiptGroup[] {
+export function groupFiscalReceipts(
+  operations: FiscalReceiptOperation[],
+  options?: GroupFiscalReceiptsOptions,
+): FiscalReceiptGroup[] {
   const byFiscal = new Map<string, FiscalReceiptOperation[]>();
   const fallbacks: FiscalReceiptOperation[] = [];
+  const claimedTokens = options?.claimedOperationTokens;
 
   for (const op of operations) {
     if (isTransferKind(op.kind)) continue;
@@ -164,7 +172,11 @@ export function groupFiscalReceipts(operations: FiscalReceiptOperation[]): Fisca
       else byFiscal.set(fiscalId, [op]);
       continue;
     }
-    if (typeof op.receipt_url === 'string' && op.receipt_url.trim().length > 0) {
+    const hasUrl = typeof op.receipt_url === 'string' && op.receipt_url.trim().length > 0;
+    const hasClaimedToken = typeof op.receipt_identity_token === 'string'
+      && op.receipt_identity_token.length > 0
+      && Boolean(claimedTokens?.has(op.receipt_identity_token));
+    if (hasUrl || hasClaimedToken) {
       fallbacks.push(op);
     }
   }

@@ -10,6 +10,8 @@
 // drop junk from storage and keep out of screen state anything the code
 // no longer has.
 
+import { getSafeStorage, readStorageItem, writeStorageItem } from './storage.js';
+
 export const DATA_SECTION_KEYS = ['operations', 'receipts', 'planned', 'recurring', 'rates', 'accounts', 'rules'];
 
 export const DATA_SECTIONS_STORAGE_KEY = 'money-flow-v2.data-sections.expanded';
@@ -45,31 +47,15 @@ export function serializeExpanded(keys) {
  * So the try wraps the property read, not only the method call.
  */
 export function safeStorage() {
-  try {
-    return globalThis.localStorage ?? null;
-  } catch {
-    return null;
-  }
+  return getSafeStorage();
 }
 
-export function readExpanded(storage = safeStorage()) {
-  if (!storage) return [];
-  try {
-    return parseExpanded(storage.getItem(DATA_SECTIONS_STORAGE_KEY));
-  } catch {
-    return [];
-  }
+export function readExpanded(storage) {
+  return parseExpanded(readStorageItem(DATA_SECTIONS_STORAGE_KEY, storage));
 }
 
-export function writeExpanded(keys, storage = safeStorage()) {
-  if (!storage) return;
-  try {
-    storage.setItem(DATA_SECTIONS_STORAGE_KEY, serializeExpanded(keys));
-  } catch {
-    // The write throws both when storage is blocked and when the quota is exhausted.
-    // Block state is a convenience, not owner data: we continue silently
-    // without saving, and the screen does not break because of it.
-  }
+export function writeExpanded(keys, storage) {
+  writeStorageItem(DATA_SECTIONS_STORAGE_KEY, serializeExpanded(keys), storage);
 }
 
 export function toggleExpanded(keys, key) {

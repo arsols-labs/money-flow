@@ -3,7 +3,7 @@
 // already returns amounts in the base currency (overall_minor, by_country, *_base_minor),
 // so unlike v1 the client does not have to convert by rates itself —
 // only minor→major for display (see forecast.js).
-import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef, useId } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ComposedChart, Area, Line, XAxis, YAxis, CartesianGrid,
@@ -14,7 +14,8 @@ import { api } from './api';
 import { selectPayments, paymentDateLabel, paymentRefreshDue, paymentColors, paymentDateColor } from './payments';
 import { useRefreshNonce } from './RefreshContext';
 import { loadRuntimeConfig, useRuntimeConfig } from './runtimeConfig';
-import { SectionSkeleton,  MetricCard, CardGrid, CollapsibleSection, FxFooter  } from './components';
+import { SectionSkeleton, MetricCard, CardGrid, CollapsibleSection, BoundedList, FxFooter } from './components';
+import { AiContextButtons } from './aiContext';
 import { formatMinor, formatMajor, formatMajorCompact, tryFractionDigits } from './money';
 import {
   chartData,
@@ -35,9 +36,7 @@ import {
   resetDashboardConfig,
   loadPulseFilters,
   savePulseFilters,
-  resetPulseFilters,
   resolveBlockColumn,
-  DEFAULT_PULSE_FILTERS,
 } from './dashboardLayout';
 import DashboardSettingsModal from './DashboardSettingsModal';
 import i18n from './i18n';
@@ -377,6 +376,21 @@ function WarningRow({ warning, accountsById, baseCurrency }) {
           </span>
         </div>
         <span className="forecast-warning-text">{warningText(warning, baseCurrency, t)}</span>
+        <AiContextButtons
+          kind="pulse_warning"
+          testId="ai-action-warning"
+          prompt="Explain this Money Flow forecast warning and suggest practical next steps."
+          fields={{
+            dimension: warning.dimension,
+            label: warningLabel(warning, accountsById, t),
+            severity: severity.key,
+            currency: warning.currency_code || baseCurrency,
+            minimum_projected_minor: warning.minimum_projected_minor,
+            minimum_projected_date: warning.minimum_projected_date,
+            earliest_non_positive_date: warning.earliest_non_positive_date,
+            earliest_below_threshold_date: warning.earliest_below_threshold_date,
+          }}
+        />
       </div>
     </div>
   );
@@ -392,6 +406,8 @@ function WarningsPanel({ warnings, accounts, baseCurrency, fullWidth = false, fi
 
   const baseLimit = fullWidth ? 6 : WARNING_LIMIT;
   const [visibleLimit, setVisibleLimit] = useState(baseLimit);
+  const listId = useId();
+  const listWrapRef = useRef(null);
 
   const selection = useMemo(
     () => warningSelection(warnings, actualFilter, visibleLimit),
@@ -404,11 +420,13 @@ function WarningsPanel({ warnings, accounts, baseCurrency, fullWidth = false, fi
 
   useEffect(() => {
     setVisibleLimit(fullWidth ? 6 : WARNING_LIMIT);
+    if (listWrapRef.current) listWrapRef.current.scrollTop = 0;
   }, [warnings, actualFilter, fullWidth]);
 
   const countLabel = selection.total > selection.visible.length
     ? t('common.countOfTotal', { visible: selection.visible.length, total: selection.total })
     : String(selection.total);
+  const isScrollable = visibleLimit > baseLimit && selection.visible.length > baseLimit;
 
   return (
     <section className={`card forecast-warnings ${fullWidth ? 'forecast-warnings--full' : ''}`}>
@@ -425,6 +443,7 @@ function WarningsPanel({ warnings, accounts, baseCurrency, fullWidth = false, fi
           onChange={(nextFilter) => {
             handleFilterChange(nextFilter);
             setVisibleLimit(baseLimit);
+            if (listWrapRef.current) listWrapRef.current.scrollTop = 0;
           }}
           ariaLabel={t('pulse.warnings.categoryAria')}
           disabled={!warnings.length}
@@ -437,6 +456,7 @@ function WarningsPanel({ warnings, accounts, baseCurrency, fullWidth = false, fi
             onClick={() => {
               handleFilterChange('all');
               setVisibleLimit(baseLimit);
+              if (listWrapRef.current) listWrapRef.current.scrollTop = 0;
             }}
             title={t('pulse.warnings.resetCategory')}
             aria-label={t('pulse.warnings.resetCategory')}
@@ -446,10 +466,19 @@ function WarningsPanel({ warnings, accounts, baseCurrency, fullWidth = false, fi
         )}
       </div>
       {selection.visible.length > 0 ? (
-        <div className="forecast-warnings-list" role="list" aria-label={t('pulse.warnings.listAria')}>
-          {selection.visible.map((w) => (
-            <WarningRow key={`${w.dimension}-${w.dimension_key}`} warning={w} accountsById={accountsById} baseCurrency={baseCurrency} />
-          ))}
+        <div
+          ref={listWrapRef}
+          id={listId}
+          className={`bounded-list-body${isScrollable ? ' bounded-list-body--scrollable' : ''}`}
+          role={isScrollable ? 'region' : undefined}
+          tabIndex={isScrollable ? 0 : undefined}
+          aria-label={isScrollable ? t('pulse.warnings.title') : undefined}
+        >
+          <div className="forecast-warnings-list" role="list" aria-label={t('pulse.warnings.listAria')}>
+            {selection.visible.map((w) => (
+              <WarningRow key={`${w.dimension}-${w.dimension_key}`} warning={w} accountsById={accountsById} baseCurrency={baseCurrency} />
+            ))}
+          </div>
         </div>
       ) : (
         <div className="empty-state">{t('pulse.warnings.empty')}</div>
@@ -460,13 +489,24 @@ function WarningsPanel({ warnings, accounts, baseCurrency, fullWidth = false, fi
             <button
               type="button"
               className="link-btn"
+              aria-expanded={false}
+              aria-controls={listId}
               onClick={() => setVisibleLimit((current) => current + baseLimit)}
             >
               {t('common.showMore', { count: selection.hidden })}
             </button>
           )}
           {visibleLimit > baseLimit && selection.total > baseLimit && (
-            <button type="button" className="link-btn" onClick={() => setVisibleLimit(baseLimit)}>
+            <button
+              type="button"
+              className="link-btn"
+              aria-expanded={true}
+              aria-controls={listId}
+              onClick={() => {
+                setVisibleLimit(baseLimit);
+                if (listWrapRef.current) listWrapRef.current.scrollTop = 0;
+              }}
+            >
               {t('common.collapseTo', { limit: baseLimit })}
             </button>
           )}
@@ -546,20 +586,26 @@ export function UpcomingSection({
 
   const [pageSize, setPageSize] = useState('5');
   const [visibleCount, setVisibleCount] = useState(5);
+  const listId = useId();
+  const listWrapRef = useRef(null);
   const filtered = useMemo(
     () => selectPayments(items, asOf, actualRange, actualFilter),
     [items, asOf, actualFilter, actualRange],
   );
   const visible = pageSize === 'all' ? filtered : filtered.slice(0, visibleCount);
   const hidden = filtered.length - visible.length;
+  const isScrollable = visible.length > 5;
+  const canCollapse = visible.length > 5 && filtered.length > 5;
 
   const changePageSize = (nextSize) => {
     setPageSize(nextSize);
     setVisibleCount(nextSize === 'all' ? Number.MAX_SAFE_INTEGER : Number(nextSize));
+    if (nextSize === '5' && listWrapRef.current) listWrapRef.current.scrollTop = 0;
   };
 
   useEffect(() => {
     setVisibleCount(pageSize === 'all' ? Number.MAX_SAFE_INTEGER : Number(pageSize));
+    if (listWrapRef.current) listWrapRef.current.scrollTop = 0;
   }, [actualFilter, actualRange, pageSize]);
 
   return (
@@ -633,15 +679,41 @@ export function UpcomingSection({
           />
         </div>
       </div>
-      <UpcomingList items={visible} baseCurrency={baseCurrency} asOf={asOf} colors={colors} />
-      {hidden > 0 && pageSize !== 'all' && (
-        <button
-          type="button"
-          className="link-btn pulse-list-more"
-          onClick={() => setVisibleCount((current) => current + Number(pageSize))}
-        >
-          {t('common.showMore', { count: hidden })}
-        </button>
+      <div
+        ref={listWrapRef}
+        id={listId}
+        className={`bounded-list-body${isScrollable ? ' bounded-list-body--scrollable' : ''}`}
+        role={isScrollable ? 'region' : undefined}
+        tabIndex={isScrollable ? 0 : undefined}
+        aria-label={isScrollable ? t('pulse.payments.title') : undefined}
+      >
+        <UpcomingList items={visible} baseCurrency={baseCurrency} asOf={asOf} colors={colors} />
+      </div>
+      {((hidden > 0 && pageSize !== 'all') || canCollapse) && (
+        <div className="bounded-list-footer">
+          {hidden > 0 && pageSize !== 'all' && (
+            <button
+              type="button"
+              className="link-btn"
+              aria-expanded={false}
+              aria-controls={listId}
+              onClick={() => setVisibleCount((current) => current + Number(pageSize))}
+            >
+              {t('common.showMore', { count: hidden })}
+            </button>
+          )}
+          {canCollapse && (
+            <button
+              type="button"
+              className="link-btn"
+              aria-expanded={true}
+              aria-controls={listId}
+              onClick={() => changePageSize('5')}
+            >
+              {t('common.collapseTo', { limit: 5 })}
+            </button>
+          )}
+        </div>
       )}
     </CollapsibleSection>
   );
@@ -697,7 +769,7 @@ function spentDateRange(period) {
 // The period switch is the same button control as in the other "Pulse"
 // blocks. On a narrow screen it scrolls inside the card, without inflating
 // headline-grid and without hiding options in a menu.
-function SpentCard({ baseCurrency, big = false, mobileWide = false, period = 'today', onPeriodChange = undefined }) {
+function SpentCard({ baseCurrency, big = false, mobileWide: _mobileWide = false, period = 'today', onPeriodChange = undefined }) {
   const { t } = useTranslation();
   const [internalPeriod, setInternalPeriod] = useState('today');
   const actualPeriod = onPeriodChange ? period : internalPeriod;
@@ -810,7 +882,7 @@ function accountCardStyle(baseMinor, maxBaseMinor) {
   };
 }
 
-function AccountsGrid({ accounts, groupMode, baseCurrency }) {
+function AccountsGrid({ accounts, groupMode, baseCurrency, fullWidth = false }) {
   const { t } = useTranslation();
   const otherLabel = t('groupBy.other');
   const groups = useMemo(() => {
@@ -820,7 +892,12 @@ function AccountsGrid({ accounts, groupMode, baseCurrency }) {
       if (!map.has(key)) map.set(key, []);
       map.get(key).push(a);
     }
-    return Array.from(map.entries());
+    return Array.from(map.entries()).map(([key, list]) => ({
+      key,
+      list,
+      total: list.reduce((s, a) => s + (a.balance_base_minor ?? 0), 0),
+      hasUnrated: list.some((a) => a.balance_base_minor === null),
+    }));
   }, [accounts, groupMode, otherLabel]);
 
   // Accounts with no rate are left out of both the maximum (the dim scale) and the group total —
@@ -830,49 +907,82 @@ function AccountsGrid({ accounts, groupMode, baseCurrency }) {
     [accounts],
   );
 
+  const orderedItems = useMemo(
+    () => groups.flatMap((g) => g.list.map((acc) => ({
+      groupKey: g.key,
+      total: g.total,
+      hasUnrated: g.hasUnrated,
+      acc,
+    }))),
+    [groups],
+  );
+
   return (
-    <div className="accounts-groups">
-      {groups.map(([key, list]) => {
-        const total = list.reduce((s, a) => s + (a.balance_base_minor ?? 0), 0);
-        const hasUnrated = list.some((a) => a.balance_base_minor === null);
+    <BoundedList
+      items={orderedItems}
+      previewCount={fullWidth ? 8 : 6}
+      mode="scroll"
+      resetKey={`${groupMode}|${fullWidth ? 'full' : 'col'}`}
+      regionLabel={t('pulse.accounts.title')}
+      renderList={(visibleItems) => {
+        const visibleGroups = [];
+        const byKey = new Map();
+        for (const entry of visibleItems) {
+          let group = byKey.get(entry.groupKey);
+          if (!group) {
+            group = {
+              key: entry.groupKey,
+              total: entry.total,
+              hasUnrated: entry.hasUnrated,
+              list: [],
+            };
+            byKey.set(entry.groupKey, group);
+            visibleGroups.push(group);
+          }
+          group.list.push(entry.acc);
+        }
         return (
-          <div key={key} className="account-group">
-            <div className="account-group-header">
-              <span>{key}</span>
-              <span className="account-group-total">
-                {formatMinor(total, baseCurrency)}
-                {hasUnrated && <span title={t('pulse.accounts.unratedTooltip')}> *</span>}
-              </span>
-            </div>
-            <div className="account-cards">
-              {list.map((a) => (
-                <div
-                  key={a.id}
-                  className={`account-card ${a.balance_base_minor === null ? 'account-card--no-rate' : ''}`}
-                  style={accountCardStyle(a.balance_base_minor, maxBaseMinor)}
-                >
-                  <div className="account-name">{a.name}</div>
-                  <div className="account-native">{formatMinor(a.balance_minor, a.currency)}</div>
-                  {a.currency !== baseCurrency && (
-                    a.balance_base_minor !== null
-                      ? <div className="account-usd">≈ {formatMinor(a.balance_base_minor, baseCurrency)}</div>
-                      : (
-                        <div className="account-no-rate">
-                          <AlertTriangle size={11} /> {t('pulse.accounts.noRate')}
-                        </div>
-                      )
-                  )}
+          <div className="accounts-groups">
+            {visibleGroups.map((g) => (
+              <div key={g.key} className="account-group">
+                <div className="account-group-header">
+                  <span>{g.key}</span>
+                  <span className="account-group-total">
+                    {formatMinor(g.total, baseCurrency)}
+                    {g.hasUnrated && <span title={t('pulse.accounts.unratedTooltip')}> *</span>}
+                  </span>
                 </div>
-              ))}
-            </div>
+                <div className="account-cards">
+                  {g.list.map((a) => (
+                    <div
+                      key={a.id}
+                      className={`account-card ${a.balance_base_minor === null ? 'account-card--no-rate' : ''}`}
+                      style={accountCardStyle(a.balance_base_minor, maxBaseMinor)}
+                    >
+                      <div className="account-name">{a.name}</div>
+                      <div className="account-native">{formatMinor(a.balance_minor, a.currency)}</div>
+                      {a.currency !== baseCurrency && (
+                        a.balance_base_minor !== null
+                          ? <div className="account-usd">≈ {formatMinor(a.balance_base_minor, baseCurrency)}</div>
+                          : (
+                            <div className="account-no-rate">
+                              <AlertTriangle size={11} /> {t('pulse.accounts.noRate')}
+                            </div>
+                          )
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
           </div>
         );
-      })}
-    </div>
+      }}
+    />
   );
 }
 
-function LowestBalanceCard({ lowest, baseCurrency, thresholdMinor, big = false, mobileWide = false }) {
+function LowestBalanceCard({ lowest, baseCurrency, thresholdMinor, big = false, mobileWide: _mobileWide = false }) {
   const { t } = useTranslation();
   return (
     <MetricCard
@@ -1260,7 +1370,7 @@ export function PulseDashboard({
               onToggle={(nextOpen) => handleFilterChange('accountsOpen', nextOpen)}
               defaultOpen={true}
             >
-              <AccountsGrid accounts={forecast.accounts} groupMode={effectiveGroupMode} baseCurrency={baseCurrency} />
+              <AccountsGrid accounts={forecast.accounts} groupMode={effectiveGroupMode} baseCurrency={baseCurrency} fullWidth={isFullWidth} />
             </CollapsibleSection>
           </div>
         );

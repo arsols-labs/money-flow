@@ -5,12 +5,14 @@ import PasskeySetup from './PasskeySetup';
 import Shell from './Shell';
 import DemoBanner from './DemoBanner';
 import { RefreshProvider } from './RefreshContext';
+import { RouterProvider } from './router';
+import { readStorageItem, writeStorageItem } from './storage';
 import { resolveTheme } from './theme';
 
 export default function App() {
   const isSetupRoute = window.location.pathname === '/setup/passkey';
   const [auth, setAuth] = useState({ state: 'checking', hasPasskeys: false });
-  const [theme, setTheme] = useState(() => localStorage.getItem('mf_theme') || 'system');
+  const [theme, setTheme] = useState(() => readStorageItem('mf_theme') || 'system');
   const [resolvedTheme, setResolvedTheme] = useState(() => resolveTheme(theme));
   const [demoMode, setDemoMode] = useState(false);
 
@@ -25,7 +27,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    localStorage.setItem('mf_theme', theme);
+    writeStorageItem('mf_theme', theme);
     const applyTheme = () => {
       const resolved = resolveTheme(theme);
       setResolvedTheme(resolved);
@@ -75,9 +77,11 @@ export default function App() {
         <Login hasPasskeys={auth.hasPasskeys} onSuccess={check} demoMode={demoMode} />
       )}
       {auth.state === 'authed' && (
-        <RefreshProvider>
-          <Shell theme={theme} resolvedTheme={resolvedTheme} setTheme={setTheme} demoMode={demoMode} />
-        </RefreshProvider>
+        <RouterProvider>
+          <RefreshProvider>
+            <Shell theme={theme} resolvedTheme={resolvedTheme} setTheme={setTheme} demoMode={demoMode} />
+          </RefreshProvider>
+        </RouterProvider>
       )}
     </div>
   );

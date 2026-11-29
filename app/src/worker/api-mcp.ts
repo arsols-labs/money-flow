@@ -289,6 +289,7 @@ export async function pruneMcpAuditLog(db: D1Database): Promise<void> {
     .prepare(
       `DELETE FROM mcp_audit_log
        WHERE idempotency_key IS NOT NULL
+         AND NOT (status = 'pending' AND result_summary LIKE 'UNCERTAIN:%')
          AND created_at < datetime('now', ?)`,
     )
     .bind(`-${IDEMPOTENCY_RETENTION_DAYS} days`)
@@ -298,6 +299,7 @@ export async function pruneMcpAuditLog(db: D1Database): Promise<void> {
       `SELECT client_id AS clientId, COUNT(*) AS n
        FROM mcp_audit_log
        WHERE idempotency_key IS NOT NULL
+         AND NOT (status = 'pending' AND result_summary LIKE 'UNCERTAIN:%')
        GROUP BY client_id
        HAVING COUNT(*) > ?`,
     )
@@ -309,11 +311,13 @@ export async function pruneMcpAuditLog(db: D1Database): Promise<void> {
         `DELETE FROM mcp_audit_log
          WHERE client_id = ?
            AND idempotency_key IS NOT NULL
+           AND NOT (status = 'pending' AND result_summary LIKE 'UNCERTAIN:%')
            AND id NOT IN (
              SELECT id FROM (
                SELECT id FROM mcp_audit_log
                WHERE client_id = ?
                  AND idempotency_key IS NOT NULL
+                 AND NOT (status = 'pending' AND result_summary LIKE 'UNCERTAIN:%')
                ORDER BY created_at DESC
                LIMIT ?
              )

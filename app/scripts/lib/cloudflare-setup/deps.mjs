@@ -1,6 +1,6 @@
 import path from 'node:path';
 
-import { MIN_NODE_MAJOR } from './constants.mjs';
+import { MIN_NODE_LABEL } from './constants.mjs';
 
 export const NODE_INSTALL_URL = 'https://nodejs.org/';
 export const NPM_INSTALL_COMMAND = 'npm install';
@@ -35,13 +35,14 @@ export async function inspectLocalSetupDeps(fileExists, cwd) {
   };
 }
 
-export function formatNodeRequirementError(foundVersion, minMajor = MIN_NODE_MAJOR) {
+export function formatNodeRequirementError(foundVersion, minVersion = MIN_NODE_LABEL) {
   const found = foundVersion && String(foundVersion).trim() ? String(foundVersion).trim() : 'none';
+  const label = String(minVersion).endsWith('+') ? String(minVersion) : `${minVersion}+`;
   return [
-    `Node.js ${minMajor}+ is required (found ${found}).`,
+    `Node.js ${label} is required (found ${found}).`,
     'Setup cannot continue on this Node version.',
     '',
-    `Install or upgrade Node.js LTS (${minMajor}+) from:`,
+    `Install or upgrade Node.js LTS (${label}) from:`,
     `  ${NODE_INSTALL_URL}`,
     '',
     'Then open a new terminal, confirm `node -v`, and re-run from app/:',

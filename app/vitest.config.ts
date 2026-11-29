@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { cloudflareTest, readD1Migrations } from '@cloudflare/vitest-plugin';
 import { defineConfig } from 'vitest/config';
+import { UNIT_TEST_FILES } from './test/unit-test-files.mjs';
 
 function sqlTextPlugin() {
   return {
@@ -55,6 +56,7 @@ export default defineConfig({
   ],
   test: {
     include: ['test/**/*.test.ts'],
+    exclude: ['node_modules/**', 'test/ui-components/**', ...UNIT_TEST_FILES],
     setupFiles: ['./test/apply-migrations.ts'],
   },
 });

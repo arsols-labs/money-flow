@@ -8,10 +8,10 @@ import {
   ArrowUpDown, ArrowUp, ArrowDown,
 } from 'lucide-react';
 import { api } from './api';
+import { handleExternalLinkClick } from './externalLink';
 import { useRefreshNonce } from './RefreshContext';
 import { CollapsibleSection } from './components';
 import PasskeysSection from './PasskeysSection';
-import { plural } from './money';
 import { intlLocale } from './language';
 import {
   loadMcpSectionsState,
@@ -358,10 +358,12 @@ export default function McpAccess({ demoMode = false }) {
   const [sortDir, setSortDir] = useState('desc');
   const [limit, setLimit] = useState(10);
   const [visibleCount, setVisibleCount] = useState(10);
+  const auditTableRef = useRef(null);
 
   const changeLimit = (n) => {
     setLimit(n);
     setVisibleCount(n === 'all' ? Number.MAX_SAFE_INTEGER : n);
+    if (n === 10 && auditTableRef.current) auditTableRef.current.scrollTop = 0;
   };
 
   const handleSort = (field) => {
@@ -579,6 +581,7 @@ export default function McpAccess({ demoMode = false }) {
                           target="_blank"
                           rel="noopener noreferrer"
                           className="external-meta-link"
+                          onClick={(e) => handleExternalLinkClick(e, client.metadata_document_url)}
                         >
                           <span>Client Metadata Document</span>
                           <ExternalLink size={12} />
@@ -792,7 +795,13 @@ export default function McpAccess({ demoMode = false }) {
                   </div>
                 ) : (
                   <>
-                    <div className="mcp-audit-table-wrapper">
+                    <div
+                      ref={auditTableRef}
+                      className={`mcp-audit-table-wrapper${visibleLogs.length > 10 ? ' mcp-audit-table-wrapper--scroll' : ''}`}
+                      role={visibleLogs.length > 10 ? 'region' : undefined}
+                      tabIndex={visibleLogs.length > 10 ? 0 : undefined}
+                      aria-label={visibleLogs.length > 10 ? t('access.audit.title') : undefined}
+                    >
                       <table className="mcp-audit-table">
                         <thead>
                           <tr>
@@ -846,14 +855,30 @@ export default function McpAccess({ demoMode = false }) {
 
                     {/* Pagination and Show more */}
                     <div className="mcp-audit-pagination">
-                      {hiddenCount > 0 && limit !== 'all' && (
-                        <button
-                          type="button"
-                          className="btn-show-more-audit"
-                          onClick={() => setVisibleCount((c) => c + 10)}
-                        >
-                          {t('common.showMore', { count: hiddenCount })}
-                        </button>
+                      {((hiddenCount > 0 && limit !== 'all') || (limit !== 'all' && visibleLogs.length > limit)) && (
+                        <div className="bounded-list-footer" style={{ paddingTop: 0 }}>
+                          {hiddenCount > 0 && limit !== 'all' && (
+                            <button
+                              type="button"
+                              className="btn-show-more-audit"
+                              onClick={() => setVisibleCount((c) => c + 10)}
+                            >
+                              {t('common.showMore', { count: hiddenCount })}
+                            </button>
+                          )}
+                          {limit !== 'all' && visibleLogs.length > limit && (
+                            <button
+                              type="button"
+                              className="link-btn"
+                              onClick={() => {
+                                setVisibleCount(limit);
+                                if (auditTableRef.current) auditTableRef.current.scrollTop = 0;
+                              }}
+                            >
+                              {t('common.collapseTo', { limit })}
+                            </button>
+                          )}
+                        </div>
                       )}
                       <div className="mcp-audit-pagination-row">
                         <label className="mcp-audit-limit-selector">

@@ -1,15 +1,15 @@
 import { Hono } from 'hono';
 import type { Env } from './types';
 import apiV2, { countAccountRefs } from './api';
+import { resolveOrigin } from './auth';
 import { listAliases } from './account-aliases';
 import { clipAuditSummary, pruneMcpAuditLog, recordMcpAuditLog } from './api-mcp';
 import { BodyTooLargeError, MCP_MAX_JSON_BYTES, readLimitedText } from './limited-body';
-import { getPulseHtml } from './mcp-pulse-ui';
-import { getAnalyticsHtml } from './mcp-analytics-ui';
-import { getWriteConfirmHtml } from './mcp-write-confirm-ui';
+import { buildMcpAppResourceMeta, buildMcpToolUiMeta, readMcpAppAsset } from './mcp-assets';
+import { resolveMcpAppLocale } from './mcp-app-locales';
 import { MCP_DOCS_INDEX_URI, MCP_DOCUMENTATION_RESOURCES, readMcpDocumentation } from './mcp-documentation';
 import { nextOccurrence, type RecurringRule } from './forecast/recurrence';
-import { parseHttpUrl, RECEIPT_URL_MAX_LENGTH } from '../shared/http-url';
+import { normalizeReceiptUrl, RECEIPT_URL_MAX_LENGTH } from '../shared/http-url';
 import { FISCAL_RECEIPT_ID_MAX_LENGTH, canonicalizePfr } from '../shared/fiscal-receipts';
 import { isAnalyticalSkipOnlyRecurringId } from '../shared/booking-guards';
 import { RESET_CONFIRM_PHRASE, USER_TABLES, backupOmitsOrderGroupings, countOrderGroupings, parseBackupDocument } from './backup';
@@ -31,6 +31,7 @@ import {
   validateStatementWrite,
 } from './mcp-statement';
 import { ValidationError } from './api-error';
+import { listCategoryRules } from './statement-import';
 import { apiErrorBody } from '../shared/api-errors';
 import {
   FX_AUTO_UPDATE_SETTING_KEY,
@@ -54,6 +55,12 @@ import {
   normalizeCronTimezone,
 } from '../shared/cron-schedule';
 import { PURCHASE_ORDERS_EPOCH_KEY } from '../shared/purchase-orders';
+import {
+  NO_AUTO_CONFIRM_SETTING_KEYS,
+  NO_AUTO_CONFIRM_TOOL_NOTE,
+  NO_AUTO_CONFIRM_WRITE_TOOLS,
+  noAutoConfirmRefusalMessage,
+} from '../shared/mcp-write-policy';
 import {
   PURCHASE_NO_AUTO_CONFIRM,
   PURCHASE_READ_TOOLS,
@@ -82,7 +89,6 @@ import {
 import {
   loadAnalyticalSkipOnlyRecurringIds,
   loadCurrencyCatalog,
-  loadWidgetLocaleBundle,
 } from './rules-store';
 
 const mcpApp = new Hono<{ Bindings: Env }>();
@@ -96,12 +102,19 @@ const READ_TOOLS = new Set([
   'operations_list',
   'forecast_get',
   'analytics_get',
+  'money_flow_open',
+  'app_bootstrap',
+  'app_locale_get',
   'account_aliases_list',
   'account_resolve',
   'pending_accounts_list',
   'settings_get',
   'cron_schedule_get',
   'backup_export',
+  'statement_import_presets',
+  'statement_imports_list',
+  'statement_import_get',
+  'category_rules_list',
   ...STATEMENT_READ_TOOL_NAMES,
   ...PURCHASE_READ_TOOLS,
   ...RECEIPT_GROUP_READ_TOOLS,
@@ -132,6 +145,7 @@ const WRITE_TOOLS = new Set([
   'account_add',
   'account_update',
   'account_delete',
+  'account_balance_confirm',
   'account_alias_add',
   'account_alias_delete',
   'pending_account_bind',
@@ -140,6 +154,9 @@ const WRITE_TOOLS = new Set([
   'setting_set',
   'cron_schedule_set',
   'backup_import',
+  'category_rule_create',
+  'category_rule_update',
+  'category_rule_delete',
   ...STATEMENT_WRITE_TOOL_NAMES,
   ...PURCHASE_WRITE_TOOLS,
   ...RECEIPT_GROUP_WRITE_TOOLS,
@@ -148,32 +165,12 @@ const WRITE_TOOLS = new Set([
 
 /**
  * Tools that always need a human confirmation: auto_confirm is refused.
- * Every delete tool, data_reset, and backup_import. setting_set is separate
- * and refuses auto_confirm only for NO_AUTO_CONFIRM_SETTING_KEYS.
+ * Defined in shared/mcp-write-policy.ts so Worker and MCP App stay aligned.
  */
-const NO_AUTO_CONFIRM_TOOL_NAMES = [
-  'account_delete',
-  'account_alias_delete',
-  'transfer_delete',
-  'backup_import',
-  'operation_delete',
-  'planned_item_delete',
-  'recurring_item_delete',
-  'fx_rate_delete',
-  'data_reset',
-  ...STATEMENT_NO_AUTO_CONFIRM,
-  ...PURCHASE_NO_AUTO_CONFIRM,
-  ...RECEIPT_GROUP_NO_AUTO_CONFIRM,
-  ...RULES_NO_AUTO_CONFIRM,
-] as const;
-const NO_AUTO_CONFIRM_TOOLS = new Set<string>(NO_AUTO_CONFIRM_TOOL_NAMES);
+const NO_AUTO_CONFIRM_TOOLS = NO_AUTO_CONFIRM_WRITE_TOOLS;
 
-/** auto_confirm is refused for these setting keys: a change recalculates every conversion and report. */
-const NO_AUTO_CONFIRM_SETTING_KEYS = new Set(['base_currency']);
-
-/** Exact refusal catalog. Tool descriptions and docs must keep this list. */
-const NO_AUTO_CONFIRM_DESCRIPTION =
-  `auto_confirm is not accepted for ${NO_AUTO_CONFIRM_TOOL_NAMES.join(', ')}, and for setting_set when the key is base_currency; a human confirmation is always required. `;
+/** Concise per-tool refusal sentence (shared with statement/purchase/group/rules tool builders). */
+const NO_AUTO_CONFIRM_DESCRIPTION = NO_AUTO_CONFIRM_TOOL_NOTE;
 
 /** Keys accepted by PUT /api/v2/settings/:key (kept in sync with SETTINGS_WRITABLE_KEYS in api.ts). */
 const SETTING_SET_KEYS = [
@@ -362,10 +359,14 @@ function optionalHttpUrlValue(value: unknown, field: string): { ok: true; value:
   const parsed = optionalTextValue(value, field);
   if (!parsed.ok) return parsed;
   if (parsed.value === null) return parsed;
-  if (parsed.value.length > RECEIPT_URL_MAX_LENGTH || parseHttpUrl(parsed.value) === null) {
-    return { ok: false, error: `${field} must be an http(s) URL no longer than ${RECEIPT_URL_MAX_LENGTH} characters` };
+  const normalized = normalizeReceiptUrl(parsed.value);
+  if (normalized === null) {
+    return {
+      ok: false,
+      error: `${field} must be an http(s) URL no longer than ${RECEIPT_URL_MAX_LENGTH} characters or a gmail:<id> / gdrive:<file_id> reference`,
+    };
   }
-  return parsed;
+  return { ok: true, value: normalized };
 }
 
 function optionalFiscalReceiptIdValue(value: unknown, field = 'fiscal_receipt_id'): { ok: true; value: string | null } | { ok: false; error: string } {
@@ -414,8 +415,38 @@ async function loadLedgerInvariant(db: D1Database | undefined): Promise<{ operat
   return { operation_count: count?.count ?? 0, balances: accounts.results };
 }
 
+export const MCP_ERROR_USER_RATE_LIMITED = -32300;
+export const MCP_ERROR_USER_PERMISSION_DENIED = -32302;
+export const MCP_ERROR_SERVICE_UNAVAILABLE = -32502;
+const DEFAULT_OPERATIONS_LIST_LIMIT = 100;
+
+class InternalApiStatusError extends Error {
+  readonly status: number;
+
+  constructor(status: number, bodyText: string) {
+    super(`API error: ${status} ${bodyText}`);
+    this.name = 'InternalApiStatusError';
+    this.status = status;
+  }
+}
+
+function isServiceUnavailableStatus(status: number): boolean {
+  return status === 502 || status === 503 || status === 504;
+}
+
+function jsonRpcServiceUnavailable(id: unknown, detail: string) {
+  return {
+    jsonrpc: '2.0',
+    id,
+    error: {
+      code: MCP_ERROR_SERVICE_UNAVAILABLE,
+      message: `SERVICE_UNAVAILABLE: ${detail}`,
+    },
+  };
+}
+
 const WRITE_TOOL_MRTR_NOTE =
-  ' The first call without requestState writes nothing: structuredContent has resultType=input_required and written=false. Do not report success to the user until a repeated call with requestState returns written=true. The exact domain effect after confirmation is stated in each tool description.';
+  ' Authenticated clients execute routine writes in one call by default (resultType=complete, written=true). Pass auto_confirm=false (or call a delete/reset/import tool or an anonymous session) to get a two-step preview with resultType=input_required, written=false, and a requestState token; repeat the call with that requestState and the same idempotency_key to commit.';
 
 const READ_TOOL_ANNOTATIONS = {
   readOnlyHint: true,
@@ -425,13 +456,6 @@ const READ_TOOL_ANNOTATIONS = {
 } as const;
 
 const WRITE_TOOL_ANNOTATIONS = {
-  readOnlyHint: false,
-  destructiveHint: false,
-  idempotentHint: true,
-  openWorldHint: false,
-} as const;
-
-const WRITE_DELETE_ANNOTATIONS = {
   readOnlyHint: false,
   destructiveHint: true,
   idempotentHint: true,
@@ -632,10 +656,13 @@ function summarizeToolResult(data: unknown): string {
 }
 
 const WRITE_PENDING_TEXT =
-  'WRITE NOT PERFORMED. This is a confirmation request, not a fact. Do not tell the user the data has been written. Repeat the same tools/call with the requestState field from this response.';
+  'Confirmation required (no data written yet). Repeat this call with the returned requestState token and the same idempotency_key to commit:';
 
 const REQUEST_STATE_DESCRIPTION =
-  'Token from the input_required response. Without it the tool writes nothing. Pass it to confirm the write.';
+  'Optional confirmation token returned by an input_required preview (required on step 2 of two-step confirmation).';
+
+const RECEIPT_URL_DESCRIPTION =
+  'Optional receipt or source document URL (standard http/https) or PII-free shorthand gmail:<thread_or_message_id> / gdrive:<file_id> (expanded server-side to a clickable link without passing email addresses).';
 
 const WRITE_OUTPUT_COMMON = {
   resultType: { type: 'string', description: 'input_required — not written yet; complete — write performed' },
@@ -684,7 +711,11 @@ const TOOLS = [
         },
         error: { type: 'string' }
       }
-    }
+    },
+    _meta: buildMcpToolUiMeta({
+      resourceUri: 'ui://money-flow/app',
+      visibility: ['model', 'app'],
+    }),
   },
   {
     name: 'fx_rates_list',
@@ -706,7 +737,11 @@ const TOOLS = [
         auto_update: { type: 'object' },
         error: { type: 'string' }
       }
-    }
+    },
+    _meta: buildMcpToolUiMeta({
+      resourceUri: 'ui://money-flow/app',
+      visibility: ['model', 'app'],
+    }),
   },
   {
     name: 'planned_items_list',
@@ -721,7 +756,11 @@ const TOOLS = [
         },
         error: { type: 'string' }
       }
-    }
+    },
+    _meta: buildMcpToolUiMeta({
+      resourceUri: 'ui://money-flow/app',
+      visibility: ['model', 'app'],
+    }),
   },
   {
     name: 'recurring_items_list',
@@ -736,7 +775,11 @@ const TOOLS = [
         },
         error: { type: 'string' }
       }
-    }
+    },
+    _meta: buildMcpToolUiMeta({
+      resourceUri: 'ui://money-flow/app',
+      visibility: ['model', 'app'],
+    }),
   },
   {
     name: 'recurring_fulfillments_list',
@@ -756,7 +799,15 @@ const TOOLS = [
   {
     name: 'operations_list',
     description: 'Get the history of completed operations and spending.',
-    inputSchema: { type: 'object', properties: {} },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: { type: 'integer', minimum: 1, maximum: 500, description: 'Optional page size (1..500; defaults to 100 when omitted).' },
+        offset: { type: 'integer', minimum: 0, description: 'Optional zero-based offset for pagination.' },
+        q: { type: 'string', maxLength: 200, description: 'Optional text search query.' },
+        has_receipt: { type: 'boolean', description: 'When true, filters to operations with linked fiscal receipts.' },
+      }
+    },
     outputSchema: {
       type: 'object',
       properties: {
@@ -764,9 +815,71 @@ const TOOLS = [
           type: 'array',
           items: { type: 'object' }
         },
+        total: { type: 'number' },
+        has_more: { type: 'boolean' },
         error: { type: 'string' }
       }
-    }
+    },
+    _meta: buildMcpToolUiMeta({
+      resourceUri: 'ui://money-flow/app',
+      visibility: ['model', 'app'],
+    }),
+  },
+  {
+    name: 'statement_import_presets',
+    description: 'List active statement import presets and file/row/body size limits.',
+    inputSchema: { type: 'object', properties: {} },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        presets: { type: 'array', items: { type: 'object' } },
+        limits: { type: 'object' },
+        error: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'statement_imports_list',
+    description: 'List committed bank statement import batches.',
+    inputSchema: { type: 'object', properties: {} },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        batches: { type: 'array', items: { type: 'object' } },
+        error: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'statement_import_get',
+    description: 'Read one statement import batch and its imported operations by batch_id.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        batch_id: { type: 'integer', minimum: 1, description: 'Statement import batch ID.' },
+      },
+      required: ['batch_id'],
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        batch: { type: 'object' },
+        operations: { type: 'array', items: { type: 'object' } },
+        error: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'category_rules_list',
+    description: 'List user-defined statement categorization rules ordered by priority.',
+    inputSchema: { type: 'object', properties: {} },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        rules: { type: 'array', items: { type: 'object' } },
+        error: { type: 'string' },
+      },
+    },
   },
   {
     name: 'forecast_get',
@@ -795,15 +908,10 @@ const TOOLS = [
         error: { type: 'string' }
       }
     },
-    _meta: {
-      ui: {
-        resourceUri: 'ui://pulse',
-        visibility: ['model', 'app'],
-        csp: {
-          resourceDomains: ['https://cdn.tailwindcss.com', 'https://cdn.jsdelivr.net']
-        }
-      }
-    }
+    _meta: buildMcpToolUiMeta({
+      resourceUri: 'ui://pulse',
+      visibility: ['model', 'app'],
+    }),
   },
   {
     name: 'analytics_get',
@@ -832,21 +940,75 @@ const TOOLS = [
         error: { type: 'string' }
       }
     },
-    _meta: {
-      ui: {
-        resourceUri: 'ui://analytics',
-        visibility: ['model', 'app'],
-        csp: {
-          resourceDomains: ['https://cdn.tailwindcss.com', 'https://cdn.jsdelivr.net']
+    _meta: buildMcpToolUiMeta({
+      resourceUri: 'ui://analytics',
+      visibility: ['model', 'app'],
+    }),
+  },
+  {
+    name: 'money_flow_open',
+    description: 'Open the interactive Money Flow dashboard (Pulse, Analytics, or Data overview). All arguments are optional; defaults to the Pulse cash-flow dashboard.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tab: {
+          type: 'string',
+          enum: ['pulse', 'analytics', 'data'],
+          description: 'Initial tab to display (pulse, analytics, or data). Defaults to pulse.'
+        },
+        days: {
+          type: 'number',
+          description: 'Optional forecast horizon in days when opening Pulse.'
         }
       }
-    }
+    },
+    _meta: buildMcpToolUiMeta({
+      resourceUri: 'ui://money-flow/app',
+      visibility: ['model', 'app'],
+      entrypoints: [
+        { type: 'aux_pane', title: 'Money Flow' },
+        { type: 'global', title: 'Money Flow' },
+      ],
+    }),
+  },
+  {
+    name: 'app_bootstrap',
+    description: 'Aggregate bootstrap read tool for the Money Flow MCP App (runtime config, settings, accounts, FX rates, optional forecast).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        include_forecast: {
+          type: 'boolean',
+          description: 'When true, also returns the forecast snapshot.'
+        },
+        days: {
+          type: 'number',
+          description: 'Optional forecast horizon in days when include_forecast is true.'
+        }
+      }
+    },
+    _meta: { ui: { visibility: ['app'] }, 'openai/widgetAccessible': true },
+  },
+  {
+    name: 'app_locale_get',
+    description: 'Load one of the 7 canonical Money Flow UI translation bundles (en, ru, de, fr, es, pt, sr).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        locale: {
+          type: 'string',
+          description: 'BCP 47 language tag or supported locale code (defaults to en).'
+        }
+      }
+    },
+    _meta: { ui: { visibility: ['app'] }, 'openai/widgetAccessible': true },
   },
   {
     name: 'operation_add',
-    description: 'Add an operation (expense, income or refund). Requires scope "write" and confirmation (MRTR).' + WRITE_TOOL_MRTR_NOTE,
+    description: 'Add an operation (expense, income or refund). Requires scope "write".' + WRITE_TOOL_MRTR_NOTE,
     inputSchema: {
       type: 'object',
+      additionalProperties: false,
       properties: {
         date: { type: 'string', description: 'Operation date in YYYY-MM-DD format' },
         account_id: { type: 'number', description: 'Account ID' },
@@ -857,7 +1019,7 @@ const TOOLS = [
         subcategory: { type: 'string', description: 'Subcategory (optional, only when a category is set)' },
         store: { type: 'string', description: 'Store or counterparty (optional)' },
         comment: { type: 'string', description: 'Free-form comment on the operation (optional)' },
-        receipt_url: { type: 'string', description: 'Fiscal/verification receipt URL (http/https, optional). Put PURS/TaxCore QR links here instead of the item field.' },
+        receipt_url: { type: 'string', description: RECEIPT_URL_DESCRIPTION },
         fiscal_receipt_id: { type: 'string', description: 'PFR receipt number / TaxCore PFR — stable id of the fiscal document. Put it here, not in item or comment. Empty = non-fiscal operation.' },
         idempotency_key: { type: 'string', description: 'Unique client-generated idempotency key (UUID)' },
         requestState: { type: 'string', description: REQUEST_STATE_DESCRIPTION }
@@ -868,6 +1030,7 @@ const TOOLS = [
       type: 'object',
       properties: {
         operation: { type: 'object' },
+        warnings: { type: 'array', items: { type: 'object' } },
         ...WRITE_OUTPUT_COMMON
       }
     },
@@ -890,7 +1053,7 @@ const TOOLS = [
         subcategory: { type: ['string', 'null'], description: 'Subcategory; null clears the field, a non-empty subcategory requires category' },
         amount_minor: { type: 'number', description: 'New amount in minor units; the sign must match kind' },
         comment: { type: ['string', 'null'], description: 'Free-form comment; null clears the field' },
-        receipt_url: { type: ['string', 'null'], description: 'Fiscal/verification receipt URL (http/https); null clears the field' },
+        receipt_url: { type: ['string', 'null'], description: RECEIPT_URL_DESCRIPTION + ' Pass null to clear.' },
         fiscal_receipt_id: { type: ['string', 'null'], description: 'PFR / TaxCore fiscal id; null clears the field. Do not put the PFR in item.' },
         idempotency_key: { type: 'string', description: 'Unique client-generated idempotency key (UUID)' },
         requestState: { type: 'string', description: REQUEST_STATE_DESCRIPTION }
@@ -901,6 +1064,7 @@ const TOOLS = [
       type: 'object',
       properties: {
         operation: { type: 'object' },
+        warnings: { type: 'array', items: { type: 'object' } },
         ...WRITE_OUTPUT_COMMON
       }
     },
@@ -932,9 +1096,10 @@ const TOOLS = [
   },
   {
     name: 'transfer_add',
-    description: 'Add a transfer between accounts (ATM withdrawal, conversion, bank-to-bank transfer). Creates a transfers record plus two operations (transfer_out from the source account and transfer_in to the destination account) sharing a transfer_id. Requires scope "write" and confirmation (MRTR).' + WRITE_TOOL_MRTR_NOTE,
+    description: 'Add a transfer between accounts (ATM withdrawal, conversion, bank-to-bank transfer). Creates a transfers record plus two operations (transfer_out from the source account and transfer_in to the destination account) sharing a transfer_id. Requires scope "write".' + WRITE_TOOL_MRTR_NOTE,
     inputSchema: {
       type: 'object',
+      additionalProperties: false,
       properties: {
         date: { type: 'string', description: 'Transfer date in YYYY-MM-DD format' },
         from_account_id: { type: 'number', description: 'Source account ID (debit)' },
@@ -945,7 +1110,7 @@ const TOOLS = [
         category: { type: 'string', description: 'Category (optional)' },
         subcategory: { type: 'string', description: 'Subcategory (optional, only when a category is set)' },
         comment: { type: 'string', description: 'Free-form comment (optional; written to both transfer legs)' },
-        receipt_url: { type: 'string', description: 'Fiscal/verification receipt URL (http/https, optional)' },
+        receipt_url: { type: 'string', description: RECEIPT_URL_DESCRIPTION },
         fiscal_receipt_id: { type: 'string', description: 'PFR / TaxCore fiscal id (optional; written to both transfer legs)' },
         idempotency_key: { type: 'string', description: 'Unique client-generated idempotency key (UUID)' },
         requestState: { type: 'string', description: REQUEST_STATE_DESCRIPTION }
@@ -1215,7 +1380,7 @@ const TOOLS = [
   },
   {
     name: 'fx_rate_set',
-    description: 'Set or update an exchange rate. Not a money transfer and not a payment: this is only the rate reference table. Requires scope "write". For an authenticated (non-anonymous) client the write happens immediately by default (auto_confirm defaults to true): resultType=complete and written=true. MRTR confirmation runs only when auto_confirm: false is passed. That call returns resultType=input_required and written=false, and nothing is written until a repeated call with requestState returns written=true. An anonymous client still uses MRTR.',
+    description: 'Set or update an exchange rate in the reference rate table (not a transfer or payment). Requires scope "write". Authenticated clients execute in one call by default (auto_confirm defaults to true): resultType=complete and written=true. Pass auto_confirm: false (or call anonymously) to receive a two-step MRTR preview (resultType=input_required, written=false) and commit by repeating with requestState.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1478,7 +1643,7 @@ const TOOLS = [
         category: { type: ['string', 'null'] },
         subcategory: { type: ['string', 'null'] },
         comment: { type: ['string', 'null'] },
-        receipt_url: { type: ['string', 'null'] },
+        receipt_url: { type: ['string', 'null'], description: RECEIPT_URL_DESCRIPTION + ' Pass null to clear.' },
         fiscal_receipt_id: { type: ['string', 'null'] },
         idempotency_key: { type: 'string', description: 'Unique client-generated idempotency key (UUID)' },
         requestState: { type: 'string', description: REQUEST_STATE_DESCRIPTION }
@@ -1572,7 +1737,7 @@ const TOOLS = [
   },
   {
     name: 'setting_set',
-    description: 'Change one app setting through the standard PUT /settings/:key. Accepted keys: base_currency (configured 3-letter currency code), low_balance_threshold_minor (integer >= 0), fx_auto_update ("1"/"0" or boolean to enable/disable daily auto-refresh), cron_timezone (canonical IANA timezone such as UTC, Europe/Belgrade, or America/New_York), fx_auto_update_hour (integer 0..23), and recurring_auto_skip_hour (integer 0..23). The preview shows the old and new value. Changing base_currency recalculates all conversions and reports, so auto_confirm is refused for that key. ' + NO_AUTO_CONFIRM_DESCRIPTION + 'Requires scope "write" and confirmation (MRTR).' + WRITE_TOOL_MRTR_NOTE,
+    description: 'Change one app setting through the standard PUT /settings/:key. Accepted keys: base_currency (configured 3-letter currency code), low_balance_threshold_minor (integer >= 0), fx_auto_update ("1"/"0" or boolean to enable/disable daily auto-refresh), cron_timezone (canonical IANA timezone such as UTC, Europe/Belgrade, or America/New_York), fx_auto_update_hour (integer 0..23), and recurring_auto_skip_hour (integer 0..23). The preview shows the old and new value. Changing base_currency recalculates all conversions and reports, so auto_confirm is refused for that key. Requires scope "write" and confirmation (MRTR).' + WRITE_TOOL_MRTR_NOTE,
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -1644,6 +1809,104 @@ const TOOLS = [
     },
     _meta: { ui: WRITE_TOOL_UI }
   },
+  {
+    name: 'account_balance_confirm',
+    description: 'Confirm that an account balance was checked against the bank with no amount change (updates balance_updated_at only). Requires scope "write" and confirmation (MRTR).' + WRITE_TOOL_MRTR_NOTE,
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        account_id: { type: 'number', description: 'Account ID' },
+        idempotency_key: { type: 'string', description: 'Unique client-generated idempotency key (UUID)' },
+        requestState: { type: 'string', description: REQUEST_STATE_DESCRIPTION }
+      },
+      required: ['account_id', 'idempotency_key']
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        account: { type: 'object' },
+        ...WRITE_OUTPUT_COMMON
+      }
+    },
+    _meta: { ui: WRITE_TOOL_UI }
+  },
+  {
+    name: 'category_rule_create',
+    description: 'Create a statement categorization auto-assignment rule in active D1 rules. Requires scope "write" and confirmation (MRTR).' + WRITE_TOOL_MRTR_NOTE,
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        pattern: { type: 'string', description: 'Case-insensitive match pattern (1..200 chars)' },
+        match_field: { type: 'string', enum: ['merchant', 'description', 'any'], description: 'Statement field to match' },
+        category: { type: 'string', description: 'Assigned category (1..200 chars)' },
+        subcategory: { type: ['string', 'null'], description: 'Optional subcategory' },
+        priority: { type: 'integer', minimum: 0, maximum: 1_000_000, description: 'Evaluation priority (lower runs first)' },
+        idempotency_key: { type: 'string', description: 'Unique client-generated idempotency key (UUID)' },
+        requestState: { type: 'string', description: REQUEST_STATE_DESCRIPTION }
+      },
+      required: ['pattern', 'match_field', 'category', 'idempotency_key']
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        rule: { type: 'object' },
+        ...WRITE_OUTPUT_COMMON
+      }
+    },
+    _meta: { ui: WRITE_TOOL_UI }
+  },
+  {
+    name: 'category_rule_update',
+    description: 'Update an existing statement categorization auto-assignment rule by rule_id. Requires scope "write" and confirmation (MRTR).' + WRITE_TOOL_MRTR_NOTE,
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        rule_id: { type: 'integer', minimum: 1, description: 'Category rule ID' },
+        pattern: { type: 'string', description: 'New match pattern (1..200 chars)' },
+        match_field: { type: 'string', enum: ['merchant', 'description', 'any'], description: 'New statement field to match' },
+        category: { type: 'string', description: 'New category (1..200 chars)' },
+        subcategory: { type: ['string', 'null'], description: 'New subcategory or null to clear' },
+        priority: { type: 'integer', minimum: 0, maximum: 1_000_000, description: 'New evaluation priority' },
+        idempotency_key: { type: 'string', description: 'Unique client-generated idempotency key (UUID)' },
+        requestState: { type: 'string', description: REQUEST_STATE_DESCRIPTION }
+      },
+      required: ['rule_id', 'idempotency_key']
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        rule: { type: 'object' },
+        ...WRITE_OUTPUT_COMMON
+      }
+    },
+    _meta: { ui: WRITE_TOOL_UI }
+  },
+  {
+    name: 'category_rule_delete',
+    description: 'Delete a statement categorization auto-assignment rule by rule_id. ' + NO_AUTO_CONFIRM_DESCRIPTION + 'Requires scope "write" and confirmation (MRTR).' + WRITE_TOOL_MRTR_NOTE,
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        rule_id: { type: 'integer', minimum: 1, description: 'Category rule ID to delete' },
+        idempotency_key: { type: 'string', description: 'Unique client-generated idempotency key (UUID)' },
+        requestState: { type: 'string', description: REQUEST_STATE_DESCRIPTION }
+      },
+      required: ['rule_id', 'idempotency_key']
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        success: { type: 'boolean' },
+        rule_id: { type: 'number' },
+        ...WRITE_OUTPUT_COMMON
+      }
+    },
+    _meta: { ui: WRITE_TOOL_UI }
+  },
   ...statementMcpToolDefinitions({
     mrtr: WRITE_TOOL_MRTR_NOTE,
     noAutoConfirm: NO_AUTO_CONFIRM_DESCRIPTION,
@@ -1665,10 +1928,42 @@ const TOOLS = [
 for (const tool of TOOLS) {
   if (READ_TOOLS.has(tool.name)) {
     (tool as any).annotations = { ...READ_TOOL_ANNOTATIONS };
-  } else if (['fx_rate_delete', 'operation_delete', 'planned_item_delete', 'recurring_item_delete', 'recurring_item_cancel_period_fulfillment', 'data_reset', 'account_delete', 'account_alias_delete', 'transfer_delete', 'backup_import', ...STATEMENT_NO_AUTO_CONFIRM, ...PURCHASE_NO_AUTO_CONFIRM, ...RECEIPT_GROUP_NO_AUTO_CONFIRM, ...RULES_NO_AUTO_CONFIRM].includes(tool.name)) {
-    (tool as any).annotations = { ...WRITE_DELETE_ANNOTATIONS };
   } else if (WRITE_TOOLS.has(tool.name)) {
-    (tool as any).annotations = { ...WRITE_TOOL_ANNOTATIONS };
+    (tool as any).annotations = {
+      ...WRITE_TOOL_ANNOTATIONS,
+      ...(tool.name === 'fx_rates_refresh' ? { openWorldHint: true } : {}),
+    };
+  }
+}
+
+function normalizeToolUiMeta(rawMeta: unknown): Record<string, unknown> | undefined {
+  if (!rawMeta || typeof rawMeta !== 'object') return undefined;
+  const typedMeta = rawMeta as Record<string, unknown> & {
+    ui?: { resourceUri?: unknown; visibility?: Array<'model' | 'app'> };
+  };
+  const rawUi = typedMeta.ui;
+  if (rawUi && typeof rawUi.resourceUri === 'string') {
+    const built = buildMcpToolUiMeta({
+      resourceUri: rawUi.resourceUri,
+      visibility: Array.isArray(rawUi.visibility) ? rawUi.visibility : undefined,
+    });
+    return {
+      ...typedMeta,
+      ...built,
+      ui: {
+        ...rawUi,
+        ...built.ui,
+      },
+    };
+  }
+  return typedMeta;
+}
+
+const TOOL_UI_META_BY_NAME = new Map<string, Record<string, unknown>>();
+for (const tool of TOOLS) {
+  const normalized = normalizeToolUiMeta((tool as { _meta?: unknown })._meta);
+  if (normalized?.ui && typeof (normalized.ui as { resourceUri?: unknown }).resourceUri === 'string') {
+    TOOL_UI_META_BY_NAME.set(tool.name, normalized);
   }
 }
 
@@ -1774,8 +2069,11 @@ function redactWriteOnlyMutationResult(
   if (name === 'operation_delete') {
     redacted.operation_id = firstId(confirmedArgs.operation_id, written.operation_id);
   }
-  if (['account_update', 'account_delete', 'account_alias_add', 'account_alias_delete', 'pending_account_bind'].includes(name)) {
+  if (['account_update', 'account_delete', 'account_balance_confirm', 'account_alias_add', 'account_alias_delete', 'pending_account_bind'].includes(name)) {
     redacted.account_id = firstId(confirmedArgs.account_id);
+  }
+  if (['category_rule_create', 'category_rule_update', 'category_rule_delete'].includes(name)) {
+    redacted.rule_id = firstId(confirmedArgs.rule_id, written.rule);
   }
   if (name === 'account_alias_add' || name === 'pending_account_bind') {
     redacted.alias_id = firstId(written.alias);
@@ -1868,14 +2166,14 @@ async function validateWriteArgs(
   args: any,
   db: D1Database | undefined,
   hasReadScope = true,
-): Promise<{ error?: string; description?: string; confirmedArgs?: any; confirmationSnapshot?: any; uploadIds?: string[] }> {
+): Promise<{ error?: string; description?: string; confirmedArgs?: any; confirmationSnapshot?: any; uploadIds?: string[]; forceConfirmation?: boolean }> {
   const idempotencyKey = typeof args.idempotency_key === 'string' ? args.idempotency_key.trim() : '';
   if (!idempotencyKey) {
     return { error: 'The idempotency_key field is required for all write operations' };
   }
 
   if ((PURCHASE_WRITE_TOOLS as readonly string[]).includes(name)) {
-    return validatePurchaseOrderWrite(name, args, idempotencyKey);
+    return validatePurchaseOrderWrite(name, args, idempotencyKey, db);
   }
 
   if ((RECEIPT_GROUP_WRITE_TOOLS as readonly string[]).includes(name)) {
@@ -2549,12 +2847,14 @@ async function validateWriteArgs(
   }
 
   if (name === 'account_add' || name === 'account_update' || name === 'account_delete'
+    || name === 'account_balance_confirm'
     || name === 'account_alias_add' || name === 'account_alias_delete' || name === 'pending_account_bind') {
     const control = new Set(['idempotency_key', 'requestState']);
     const allowedByTool: Record<string, readonly string[]> = {
       account_add: ACCOUNT_ADD_FIELDS,
       account_update: ['account_id', ...ACCOUNT_UPDATE_FIELDS],
       account_delete: ['account_id'],
+      account_balance_confirm: ['account_id'],
       account_alias_add: ['account_id', 'alias_text'],
       account_alias_delete: ['account_id', 'alias_id'],
       pending_account_bind: ['pending_id', 'account_id'],
@@ -2599,6 +2899,13 @@ async function validateWriteArgs(
       return {
         description: `Confirm the change of account ID ${accountId}${account ? ` "${account.name}"` : ''}: fields ${Object.keys(patch).join(', ')}`,
         confirmedArgs: { account_id: accountId, ...patch, idempotency_key: idempotencyKey },
+      };
+    }
+
+    if (name === 'account_balance_confirm') {
+      return {
+        description: `Confirm attesting current balance for account ID ${accountId}${account ? ` "${account.name}" (${account.balance_minor} ${account.currency})` : ''} without changing the amount`,
+        confirmedArgs: { account_id: accountId, idempotency_key: idempotencyKey },
       };
     }
 
@@ -2836,6 +3143,103 @@ async function validateWriteArgs(
     };
   }
 
+  if (name === 'category_rule_create' || name === 'category_rule_update' || name === 'category_rule_delete') {
+    const allowedByTool: Record<string, readonly string[]> = {
+      category_rule_create: ['pattern', 'match_field', 'category', 'subcategory', 'priority'],
+      category_rule_update: ['rule_id', 'pattern', 'match_field', 'category', 'subcategory', 'priority'],
+      category_rule_delete: ['rule_id'],
+    };
+    const allowed = allowedByTool[name];
+    const control = new Set(['idempotency_key', 'requestState']);
+    const rejected = Object.keys(args).filter((key) => !control.has(key) && !allowed.includes(key));
+    if (rejected.length > 0) {
+      return { error: `Fields not allowed for ${name}: ${rejected.join(', ')}. Allowed fields: ${allowed.join(', ')}, idempotency_key, requestState` };
+    }
+    if (name === 'category_rule_create') {
+      if (typeof args.pattern !== 'string' || args.pattern.trim().length === 0 || args.pattern.trim().length > 200) {
+        return { error: 'pattern must be a string between 1 and 200 characters' };
+      }
+      if (!['merchant', 'description', 'any'].includes(args.match_field)) {
+        return { error: 'match_field must be one of: merchant, description, any' };
+      }
+      if (typeof args.category !== 'string' || args.category.trim().length === 0 || args.category.trim().length > 200) {
+        return { error: 'category must be a string between 1 and 200 characters' };
+      }
+      const subParsed = optionalTextValue(args.subcategory ?? null, 'subcategory');
+      if (!subParsed.ok) return { error: subParsed.error };
+      const priority = args.priority === undefined ? 100 : args.priority;
+      if (typeof priority !== 'number' || !Number.isInteger(priority) || priority < 0 || priority > 1_000_000) {
+        return { error: 'priority must be an integer between 0 and 1000000' };
+      }
+      return {
+        description: `Confirm creating category rule "${args.pattern.trim()}" (${args.match_field}) -> ${args.category.trim()}${subParsed.value ? ` / ${subParsed.value}` : ''}`,
+        confirmedArgs: {
+          pattern: args.pattern.trim(),
+          match_field: args.match_field,
+          category: args.category.trim(),
+          subcategory: subParsed.value,
+          priority,
+          idempotency_key: idempotencyKey,
+        },
+      };
+    }
+
+    const ruleId = args.rule_id;
+    if (typeof ruleId !== 'number' || !Number.isInteger(ruleId) || ruleId <= 0) {
+      return { error: 'Invalid rule_id' };
+    }
+    const existingRule = db
+      ? (await listCategoryRules(db)).find((rule) => rule.id === ruleId) ?? null
+      : null;
+    if (db && !existingRule) {
+      return { error: 'Category rule not found' };
+    }
+    if (name === 'category_rule_delete') {
+      return {
+        description: `Confirm deleting category rule ID ${ruleId}${existingRule ? ` "${existingRule.pattern}" -> ${existingRule.category}` : ''}. Existing operations stay unchanged.`,
+        confirmedArgs: { rule_id: ruleId, idempotency_key: idempotencyKey },
+      };
+    }
+
+    const patch: Record<string, unknown> = {};
+    if ('pattern' in args) {
+      if (typeof args.pattern !== 'string' || args.pattern.trim().length === 0 || args.pattern.trim().length > 200) {
+        return { error: 'pattern must be a string between 1 and 200 characters' };
+      }
+      patch.pattern = args.pattern.trim();
+    }
+    if ('match_field' in args) {
+      if (!['merchant', 'description', 'any'].includes(args.match_field)) {
+        return { error: 'match_field must be one of: merchant, description, any' };
+      }
+      patch.match_field = args.match_field;
+    }
+    if ('category' in args) {
+      if (typeof args.category !== 'string' || args.category.trim().length === 0 || args.category.trim().length > 200) {
+        return { error: 'category must be a string between 1 and 200 characters' };
+      }
+      patch.category = args.category.trim();
+    }
+    if ('subcategory' in args) {
+      const subParsed = optionalTextValue(args.subcategory, 'subcategory');
+      if (!subParsed.ok) return { error: subParsed.error };
+      patch.subcategory = subParsed.value;
+    }
+    if ('priority' in args) {
+      if (typeof args.priority !== 'number' || !Number.isInteger(args.priority) || args.priority < 0 || args.priority > 1_000_000) {
+        return { error: 'priority must be an integer between 0 and 1000000' };
+      }
+      patch.priority = args.priority;
+    }
+    if (Object.keys(patch).length === 0) {
+      return { error: 'Pass at least one field to update: pattern, match_field, category, subcategory, priority' };
+    }
+    return {
+      description: `Confirm updating category rule ID ${ruleId}${existingRule ? ` "${existingRule.pattern}"` : ''}: fields ${Object.keys(patch).join(', ')}`,
+      confirmedArgs: { rule_id: ruleId, ...patch, idempotency_key: idempotencyKey },
+    };
+  }
+
   return { error: `Unknown tool: ${name}` };
 }
 
@@ -2897,10 +3301,15 @@ export const MCP_SERVER_INSTRUCTIONS = [
   '- Every individual MCP command in tools/list already carries its own detailed description, inputSchema, annotations, and outputSchema (where defined) and can be inspected separately.',
   `- Use resources/list and resources/read under ${MCP_DOCS_INDEX_URI} (start at ${MCP_DOCS_INDEX_URI}) for complete group-by-group workflow rules, confirmation policies, and nested payload references.`,
   '',
+  'Interactive MCP Apps UI:',
+  '- Call money_flow_open (optional tab: "pulse" | "analytics" | "data") whenever the user wants to open or explore the interactive Money Flow workspace.',
+  '- Core read tools and write confirmations (resultType="input_required") also expose _meta.ui / openai/outputTemplate bindings so MCP Apps–capable hosts render interactive views automatically.',
+  '',
   'Core invariants:',
   '- Minor units: pass integer amount_minor in the account currency (negative for expenses, positive for income/refunds; transfers use positive debit/credit magnitudes). Check configured minor_digits via config_runtime_get rather than assuming 2 decimals.',
-  '- Read before write: discover real IDs and current state first (for example accounts_list, account_resolve, operations_list, settings_get, config_runtime_get). Never invent account IDs, currency precision, or rule payloads.',
-  `- Two-step write confirmation (MRTR): writes require explicit human confirmation. Start without requestState and with a fresh idempotency_key (and pass auto_confirm=false for fx_rate_set); normal writes return resultType="input_required" with written=false and a requestState token. Present the exact change to the user, then repeat the exact arguments and idempotency_key with that requestState to execute (resultType="complete", written=true), and read back affected records. Do not use auto_confirm=true to bypass human confirmation (see ${MCP_DOCS_INDEX_URI} for upload-slot and dry-run details).`,
+  '- Read before write: discover real IDs and current state first (for example accounts_list, account_resolve, operations_list, settings_get, config_runtime_get) rather than inventing account IDs, currency precision, or rule payloads.',
+  `- Write execution & confirmation: all write tools declare destructiveHint=true so MCP hosts prompt the user for confirmation natively. Authenticated OAuth clients execute routine writes in one call by default with a fresh idempotency_key (returning resultType="complete", written=true), and may pass auto_confirm=false for a two-step preview. High-risk deletes, data_reset, backup_import, statement_import_undo, rules_bundle_import, unlinks, and setting_set(base_currency) always use two-step confirmation (resultType="input_required", written=false, returning requestState in both TextContent JSON and structuredContent; repeat with that requestState and the same idempotency_key to commit). See ${MCP_DOCS_INDEX_URI} for full per-tool details.`,
+  '- Source receipt links: receipt_url accepts standard http(s) URLs and PII-free shorthands gmail:<thread_or_message_id> or gdrive:<file_id>, which the server expands into clickable links without requiring email addresses in tool payloads.',
 ].join('\n');
 
 const MCP_PROTOCOL_VERSIONS = ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'] as const;
@@ -3096,6 +3505,11 @@ mcpApp.post('/mcp', async (c) => {
         capabilities: {
           tools: { listChanged: false },
           resources: { subscribe: false, listChanged: false },
+          extensions: {
+            'io.modelcontextprotocol/ui': {
+              mimeTypes: ['text/html;profile=mcp-app'],
+            },
+          },
         },
         serverInfo: {
           name: 'money-flow',
@@ -3143,39 +3557,32 @@ mcpApp.post('/mcp', async (c) => {
       return c.json({
         jsonrpc: '2.0',
         id,
-        error: { code: -32001, message: 'Insufficient permissions. "read" or "write" scope required.' }
+        error: { code: MCP_ERROR_USER_PERMISSION_DENIED, message: 'Insufficient permissions. "read" or "write" scope required.' }
       });
     }
     const resources: any[] = [...MCP_DOCUMENTATION_RESOURCES];
     if (hasReadScope) {
       resources.push(
         {
+          uri: 'ui://money-flow/app',
+          name: 'Money Flow',
+          description: 'Interactive Money Flow workspace (Pulse, Analytics, Data)',
+          mimeType: 'text/html;profile=mcp-app',
+          _meta: buildMcpAppResourceMeta({ prefersBorder: false }),
+        },
+        {
           uri: 'ui://pulse',
           name: 'Pulse Dashboard',
           description: 'Interactive cash-flow and account health dashboard',
           mimeType: 'text/html;profile=mcp-app',
-          _meta: {
-            ui: {
-              prefersBorder: true,
-              csp: {
-                resourceDomains: ['https://cdn.tailwindcss.com', 'https://cdn.jsdelivr.net']
-              }
-            }
-          }
+          _meta: buildMcpAppResourceMeta({ prefersBorder: true }),
         },
         {
           uri: 'ui://analytics',
           name: 'Analytics Dashboard',
           description: 'Interactive spending analytics and breakdown dashboard',
           mimeType: 'text/html;profile=mcp-app',
-          _meta: {
-            ui: {
-              prefersBorder: true,
-              csp: {
-                resourceDomains: ['https://cdn.tailwindcss.com', 'https://cdn.jsdelivr.net']
-              }
-            }
-          }
+          _meta: buildMcpAppResourceMeta({ prefersBorder: true }),
         }
       );
     }
@@ -3185,17 +3592,28 @@ mcpApp.post('/mcp', async (c) => {
         name: 'Write confirmation',
         description: 'Write confirmation button: without it MRTR writes nothing',
         mimeType: 'text/html;profile=mcp-app',
-        _meta: {
-          ui: {
-            prefersBorder: true
-          }
-        }
+        _meta: buildMcpAppResourceMeta({ prefersBorder: true }),
       });
     }
     return c.json({
       jsonrpc: '2.0',
       id,
       result: { resources }
+    });
+  }
+
+  if (method === 'resources/templates/list') {
+    if (!hasReadScope && !hasWriteScope) {
+      return c.json({
+        jsonrpc: '2.0',
+        id,
+        error: { code: MCP_ERROR_USER_PERMISSION_DENIED, message: 'Insufficient permissions. "read" or "write" scope required.' },
+      });
+    }
+    return c.json({
+      jsonrpc: '2.0',
+      id,
+      result: { resourceTemplates: [] },
     });
   }
 
@@ -3211,7 +3629,7 @@ mcpApp.post('/mcp', async (c) => {
       if (!hasReadScope && !hasWriteScope) {
         return c.json({
           jsonrpc: '2.0', id,
-          error: { code: -32001, message: 'Insufficient permissions. "read" or "write" scope required.' },
+          error: { code: MCP_ERROR_USER_PERMISSION_DENIED, message: 'Insufficient permissions. "read" or "write" scope required.' },
         });
       }
       return c.json({
@@ -3224,83 +3642,64 @@ mcpApp.post('/mcp', async (c) => {
         return c.json({
           jsonrpc: '2.0',
           id,
-          error: { code: -32001, message: 'Insufficient permissions. "write" scope required.' }
+          error: { code: MCP_ERROR_USER_PERMISSION_DENIED, message: 'Insufficient permissions. "write" scope required.' }
         });
       }
-      const widgetBundle = await loadWidgetLocaleBundle(c.env.DB);
-      return c.json({
-        jsonrpc: '2.0',
-        id,
-        result: {
-          contents: [
-            {
-              uri: 'ui://write-confirm',
-              mimeType: 'text/html;profile=mcp-app',
-              text: getWriteConfirmHtml(widgetBundle),
-              _meta: {
-                ui: {
-                  prefersBorder: true
-                }
+      try {
+        const html = await readMcpAppAsset(c.env, c.req.url, 'write-confirm.html');
+        return c.json({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            contents: [
+              {
+                uri: 'ui://write-confirm',
+                mimeType: 'text/html;profile=mcp-app',
+                text: html,
+                _meta: buildMcpAppResourceMeta({ prefersBorder: true }),
               }
-            }
-          ]
-        }
-      });
+            ]
+          }
+        });
+      } catch {
+        return c.json({
+          jsonrpc: '2.0',
+          id,
+          error: { code: MCP_ERROR_SERVICE_UNAVAILABLE, message: 'Write confirmation UI asset is unavailable.' }
+        });
+      }
     }
     if (!hasReadScope) {
       return c.json({
         jsonrpc: '2.0',
         id,
-        error: { code: -32001, message: 'Insufficient permissions. "read" scope required.' }
+        error: { code: MCP_ERROR_USER_PERMISSION_DENIED, message: 'Insufficient permissions. "read" scope required.' }
       });
     }
-    if (uri === 'ui://pulse') {
-      const widgetBundle = await loadWidgetLocaleBundle(c.env.DB);
-      return c.json({
-        jsonrpc: '2.0',
-        id,
-        result: {
-          contents: [
-            {
-              uri: 'ui://pulse',
-              mimeType: 'text/html;profile=mcp-app',
-              text: getPulseHtml(widgetBundle),
-              _meta: {
-                ui: {
-                  prefersBorder: true,
-                  csp: {
-                    resourceDomains: ['https://cdn.tailwindcss.com', 'https://cdn.jsdelivr.net']
-                  }
-                }
+    if (uri === 'ui://money-flow/app' || uri === 'ui://pulse' || uri === 'ui://analytics') {
+      try {
+        const html = await readMcpAppAsset(c.env, c.req.url, 'app.html');
+        return c.json({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            contents: [
+              {
+                uri,
+                mimeType: 'text/html;profile=mcp-app',
+                text: html,
+                _meta: buildMcpAppResourceMeta({ prefersBorder: uri !== 'ui://money-flow/app' }),
               }
-            }
-          ]
-        }
-      });
-    }
-    if (uri === 'ui://analytics') {
-      const widgetBundle = await loadWidgetLocaleBundle(c.env.DB);
-      return c.json({
-        jsonrpc: '2.0',
-        id,
-        result: {
-          contents: [
-            {
-              uri: 'ui://analytics',
-              mimeType: 'text/html;profile=mcp-app',
-              text: getAnalyticsHtml(widgetBundle),
-              _meta: {
-                ui: {
-                  prefersBorder: true,
-                  csp: {
-                    resourceDomains: ['https://cdn.tailwindcss.com', 'https://cdn.jsdelivr.net']
-                  }
-                }
-              }
-            }
-          ]
-        }
-      });
+            ]
+          }
+        });
+      } catch {
+        return c.json({
+          jsonrpc: '2.0',
+          id,
+          error: { code: MCP_ERROR_SERVICE_UNAVAILABLE, message: 'Money Flow MCP App UI asset is unavailable.' }
+        });
+      }
     }
     return c.json({
       jsonrpc: '2.0',
@@ -3310,6 +3709,7 @@ mcpApp.post('/mcp', async (c) => {
   }
 
   if (method === 'tools/list') {
+    const PWA_ONLY_MCP_TOOLS = new Set(['backup_export', 'backup_import']);
     const availableTools = TOOLS.filter((tool) => {
       if (READ_TOOLS.has(tool.name) && hasReadScope) return true;
       if (WRITE_TOOLS.has(tool.name) && hasWriteScope) return true;
@@ -3319,9 +3719,24 @@ mcpApp.post('/mcp', async (c) => {
       const sanitizedOutput = 'outputSchema' in tool && tool.outputSchema
         ? sanitizeJsonSchema(tool.outputSchema)
         : undefined;
-      const baseTool = sanitizedOutput !== undefined
-        ? { ...tool, outputSchema: sanitizedOutput }
-        : { ...tool };
+      const rawMeta = (tool as { _meta?: unknown })._meta;
+      const normalizedMeta = normalizeToolUiMeta(rawMeta);
+      let toolMeta: Record<string, unknown> | undefined;
+      if (PWA_ONLY_MCP_TOOLS.has(tool.name)) {
+        if (normalizedMeta) {
+          const filtered = Object.fromEntries(
+            Object.entries(normalizedMeta).filter(([k]) => k !== 'openai/widgetAccessible'),
+          );
+          if (Object.keys(filtered).length > 0) toolMeta = filtered;
+        }
+      } else {
+        toolMeta = { ...(normalizedMeta ?? {}), 'openai/widgetAccessible': true };
+      }
+      const baseTool = {
+        ...tool,
+        ...(sanitizedOutput !== undefined ? { outputSchema: sanitizedOutput } : {}),
+        ...(toolMeta !== undefined ? { _meta: toolMeta } : {}),
+      };
 
       if (WRITE_TOOLS.has(tool.name) && !NO_AUTO_CONFIRM_TOOLS.has(tool.name) && tool.name !== 'statement_import_upload_create') {
         return {
@@ -3332,7 +3747,7 @@ mcpApp.post('/mcp', async (c) => {
               ...sanitizedInput.properties,
               auto_confirm: {
                 type: 'boolean',
-                description: 'Optional flag for background agents. If true, the operation runs immediately without a confirmation request (MRTR).'
+                description: 'Optional execution mode (defaults to true for authenticated clients). Pass false to obtain a server-side two-step confirmation preview (requestState) before writing.'
               }
             }
           }
@@ -3377,8 +3792,108 @@ mcpApp.post('/mcp', async (c) => {
         return c.json({
           jsonrpc: '2.0',
           id,
-          error: { code: -32001, message: 'Insufficient permissions. "read" scope required.' }
+          error: { code: MCP_ERROR_USER_PERMISSION_DENIED, message: 'Insufficient permissions. "read" scope required.' }
         });
+      }
+
+      if (name === 'app_locale_get') {
+        const localePayload = resolveMcpAppLocale(args.locale);
+        await recordToolAudit(c.env.DB, clientId, name, 'success', `app_locale_get ${localePayload.locale}`);
+        return c.json({
+          jsonrpc: '2.0',
+          id,
+          result: callToolResult({
+            content: [{ type: 'text', text: JSON.stringify({ locale: localePayload.locale }) }],
+            structuredContent: localePayload,
+          }),
+        });
+      }
+
+      const fetchInternalApiJson = async (apiPath: string, method = 'GET', body?: string) => {
+        const origin = new URL(c.req.url).origin;
+        const headers = new Headers(c.req.raw.headers);
+        if (method === 'POST') {
+          headers.set('content-type', 'application/json');
+        }
+        const subReq = new Request(new URL(apiPath, origin).toString(), {
+          method,
+          headers,
+          body,
+        });
+        const response = await apiV2.fetch(subReq, c.env, { ...(c.executionCtx as any), isInternalMcp: true });
+        if (!response.ok) {
+          throw new InternalApiStatusError(response.status, await response.text());
+        }
+        return response.json();
+      };
+
+      if (name === 'app_bootstrap' || name === 'money_flow_open') {
+        try {
+          const isOpen = name === 'money_flow_open';
+          const requestedTab = typeof args.tab === 'string' ? args.tab : 'pulse';
+          const tab = requestedTab === 'analytics' || requestedTab === 'data' ? requestedTab : 'pulse';
+          if (isOpen && args.tab !== undefined && requestedTab !== 'pulse' && requestedTab !== 'analytics' && requestedTab !== 'data') {
+            throw new Error('tab must be one of pulse, analytics, data');
+          }
+          const forecastPath = args.days !== undefined ? `/forecast?days=${args.days}` : '/forecast';
+          const wantsForecast = (isOpen && tab === 'pulse') || (!isOpen && args.include_forecast === true);
+          const wantsAnalytics = isOpen && tab === 'analytics';
+
+          const [runtime_config, settings, accounts, fx_rates, cron_schedule, forecast, analytics] = await Promise.all([
+            fetchInternalApiJson('/config/runtime'),
+            fetchInternalApiJson('/settings'),
+            fetchInternalApiJson('/accounts'),
+            fetchInternalApiJson('/fx-rates'),
+            fetchInternalApiJson('/cron-schedule'),
+            wantsForecast ? fetchInternalApiJson(forecastPath) : Promise.resolve(undefined),
+            wantsAnalytics ? fetchInternalApiJson('/analytics', 'POST', JSON.stringify({})) : Promise.resolve(undefined),
+          ]);
+
+          const appOrigin = resolveOrigin(c);
+          const payload: Record<string, unknown> = {
+            ...(isOpen ? { tab } : {}),
+            app_origin: appOrigin,
+            runtime_config,
+            settings,
+            accounts,
+            fx_rates,
+            cron_schedule,
+            ...(forecast !== undefined ? { forecast } : {}),
+            ...(analytics !== undefined ? { analytics } : {}),
+          };
+          await recordToolAudit(c.env.DB, clientId, name, 'success', isOpen ? `money_flow_open ${tab}` : 'app_bootstrap');
+          return c.json({
+            jsonrpc: '2.0',
+            id,
+            result: callToolResult({
+              content: [{ type: 'text', text: JSON.stringify(isOpen ? { tab, ready: true } : { ready: true }) }],
+              structuredContent: payload,
+              ...(isOpen
+                ? {
+                    _meta: buildMcpToolUiMeta({
+                      resourceUri: 'ui://money-flow/app',
+                      visibility: ['model', 'app'],
+                    }),
+                  }
+                : {}),
+            }),
+          });
+        } catch (error: any) {
+          const errMsg = `Error executing tool: ${error.message}`;
+          await recordToolAudit(c.env.DB, clientId, name, 'error', errMsg);
+          if (error instanceof InternalApiStatusError && isServiceUnavailableStatus(error.status)) {
+            return c.json(jsonRpcServiceUnavailable(id, error.message));
+          }
+          return c.json({
+            jsonrpc: '2.0',
+            id,
+            result: {
+              content: [{ type: 'text', text: errMsg }],
+              isError: true,
+              structuredContent: { error: errMsg },
+            },
+          });
+        }
       }
 
       if (name === 'template_list' || name === 'template_get' || name === 'statement_import_preview') {
@@ -3443,6 +3958,7 @@ mcpApp.post('/mcp', async (c) => {
             result: callToolResult({
               content: [{ type: 'text', text: JSON.stringify(data) }],
               structuredContent: data,
+              ...(TOOL_UI_META_BY_NAME.has(name) ? { _meta: TOOL_UI_META_BY_NAME.get(name) } : {}),
             }),
           });
         } catch (error) {
@@ -3497,8 +4013,45 @@ mcpApp.post('/mcp', async (c) => {
           path = '/recurring-fulfillments';
           if (args.recurring_item_id !== undefined) path += `?recurring_item_id=${args.recurring_item_id}`;
           break;
-        case 'operations_list':
-          path = '/operations';
+        case 'operations_list': {
+          if (args.limit !== undefined && (typeof args.limit !== 'number' || !Number.isInteger(args.limit) || args.limit < 1 || args.limit > 500)) {
+            const errMsg = 'Error executing tool: limit must be an integer between 1 and 500';
+            await recordToolAudit(c.env.DB, clientId, name, 'error', errMsg);
+            return c.json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: errMsg }], isError: true, structuredContent: { error: errMsg } } });
+          }
+          if (args.offset !== undefined && (typeof args.offset !== 'number' || !Number.isInteger(args.offset) || args.offset < 0)) {
+            const errMsg = 'Error executing tool: offset must be a non-negative integer';
+            await recordToolAudit(c.env.DB, clientId, name, 'error', errMsg);
+            return c.json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: errMsg }], isError: true, structuredContent: { error: errMsg } } });
+          }
+          const search = new URLSearchParams();
+          const effectiveLimit = args.limit !== undefined ? args.limit : DEFAULT_OPERATIONS_LIST_LIMIT;
+          search.set('limit', String(effectiveLimit));
+          if (args.offset !== undefined) search.set('offset', String(args.offset));
+          if (typeof args.q === 'string' && args.q.trim().length > 0) search.set('q', args.q.trim());
+          if (args.has_receipt === true || args.has_receipt === 1 || args.has_receipt === '1') {
+            search.set('has_receipt', '1');
+          }
+          const query = search.toString();
+          path = `/operations?${query}`;
+          break;
+        }
+        case 'statement_import_presets':
+          path = '/statement-imports/presets';
+          break;
+        case 'statement_imports_list':
+          path = '/statement-imports';
+          break;
+        case 'statement_import_get':
+          if (typeof args.batch_id !== 'number' || !Number.isInteger(args.batch_id) || args.batch_id <= 0) {
+            const errMsg = 'Error executing tool: Invalid batch_id';
+            await recordToolAudit(c.env.DB, clientId, name, 'error', errMsg);
+            return c.json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: errMsg }], isError: true, structuredContent: { error: errMsg } } });
+          }
+          path = `/statement-imports/${args.batch_id}`;
+          break;
+        case 'category_rules_list':
+          path = '/category-rules';
           break;
         case 'forecast_get':
           path = '/forecast';
@@ -3601,6 +4154,20 @@ mcpApp.post('/mcp', async (c) => {
           }
           path = `/receipt-groups/${args.group_id}`;
           break;
+        case 'receipts_integrity_report': {
+          const search = new URLSearchParams();
+          if (args.limit !== undefined) {
+            if (typeof args.limit !== 'number' || !Number.isInteger(args.limit) || args.limit < 1 || args.limit > 500) {
+              const errMsg = 'Error executing tool: limit must be an integer from 1 to 500';
+              await recordToolAudit(c.env.DB, clientId, name, 'error', errMsg);
+              return c.json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: errMsg }], isError: true, structuredContent: { error: errMsg } } });
+            }
+            search.set('limit', String(args.limit));
+          }
+          const query = search.toString();
+          path = query.length > 0 ? `/receipts/integrity-report?${query}` : '/receipts/integrity-report';
+          break;
+        }
         case 'analytics_get':
           path = '/analytics';
           httpMethod = 'POST';
@@ -3622,7 +4189,7 @@ mcpApp.post('/mcp', async (c) => {
       try {
         const response = await apiV2.fetch(subReq, c.env, { ...(c.executionCtx as any), isInternalMcp: true });
         if (!response.ok) {
-          throw new Error(`API error: ${response.status} ${await response.text()}`);
+          throw new InternalApiStatusError(response.status, await response.text());
         }
 
         const rawData = await response.json();
@@ -3636,12 +4203,16 @@ mcpApp.post('/mcp', async (c) => {
           id,
           result: callToolResult({
             content: [{ type: 'text', text: JSON.stringify(data) }],
-            structuredContent: data as Record<string, unknown>
+            structuredContent: data as Record<string, unknown>,
+            ...(TOOL_UI_META_BY_NAME.has(name) ? { _meta: TOOL_UI_META_BY_NAME.get(name) } : {}),
           })
         });
       } catch (error: any) {
         const errMsg = `Error executing tool: ${error.message}`;
         await recordToolAudit(c.env.DB, clientId, name, 'error', errMsg);
+        if (error instanceof InternalApiStatusError && isServiceUnavailableStatus(error.status)) {
+          return c.json(jsonRpcServiceUnavailable(id, error.message));
+        }
         return c.json({
           jsonrpc: '2.0',
           id,
@@ -3665,7 +4236,7 @@ mcpApp.post('/mcp', async (c) => {
         return c.json({
           jsonrpc: '2.0',
           id,
-          error: { code: -32001, message: 'Insufficient permissions. "write" scope required.' }
+          error: { code: MCP_ERROR_USER_PERMISSION_DENIED, message: 'Insufficient permissions. "write" scope required.' }
         });
       }
 
@@ -3679,6 +4250,7 @@ mcpApp.post('/mcp', async (c) => {
             result: callToolResult({
               content: [{ type: 'text', text: JSON.stringify(data) }],
               structuredContent: data,
+              ...(TOOL_UI_META_BY_NAME.has(name) ? { _meta: TOOL_UI_META_BY_NAME.get(name) } : {}),
             }),
           });
         } catch (error) {
@@ -3782,9 +4354,10 @@ mcpApp.post('/mcp', async (c) => {
         // are not in NO_AUTO_CONFIRM_TOOLS. Domain validators must see only
         // domain arguments so the control cannot be rejected as an unknown
         // financial field or become part of the signed/persisted mutation payload.
-        if (name === 'template_update' && args.auto_confirm === true) {
-          const decision = await templateUpdateAutoConfirmDecision(c.env.DB, clientId, args.template_id);
-          if (decision === 'deny') {
+        let templateUpdateDecision: 'allow' | 'deny' | 'skip' | null = null;
+        if (name === 'template_update' && clientId !== 'anonymous') {
+          templateUpdateDecision = await templateUpdateAutoConfirmDecision(c.env.DB, clientId, args.template_id);
+          if (args.auto_confirm === true && templateUpdateDecision === 'deny') {
             const errMsg = 'Error executing tool: auto_confirm is not accepted for template_update unless this MCP client created the template and it has not been used in an import batch; a human confirmation through requestState is required';
             await recordToolAudit(c.env.DB, clientId, name, 'error', errMsg);
             return c.json({
@@ -3842,7 +4415,7 @@ mcpApp.post('/mcp', async (c) => {
           });
         }
         if (NO_AUTO_CONFIRM_TOOLS.has(name) && 'auto_confirm' in args) {
-          const errMsg = `Error executing tool: auto_confirm is not accepted for ${name}; a destructive change always needs a human confirmation through requestState`;
+          const errMsg = noAutoConfirmRefusalMessage(name);
           await recordToolAudit(c.env.DB, clientId, name, 'error', errMsg);
           return c.json({
             jsonrpc: '2.0', id,
@@ -3871,10 +4444,17 @@ mcpApp.post('/mcp', async (c) => {
         }
 
         const isAgent = clientId !== 'anonymous';
-        // Allow a non-anonymous client to perform a direct write (Single Round-Trip).
-        // auto_confirm defaults to true for fx_rate_set (unattended daily FX skill).
-        const autoConfirm = args.auto_confirm === true || (name === 'fx_rate_set' && args.auto_confirm !== false);
-        const shouldDirectExecute = isAgent && autoConfirm;
+        // Authenticated OAuth clients execute routine writes in one call by default
+        // (hosts enforce native user confirmation via annotations.destructiveHint=true).
+        // Explicit auto_confirm=false, anonymous clients, high-risk NO_AUTO_CONFIRM_TOOLS,
+        // base_currency changes, non-owner/used template updates, and declarative removal
+        // diffs (forceConfirmation) still require two-step server MRTR via requestState.
+        const isRoutineDirectAllowed =
+          !NO_AUTO_CONFIRM_TOOLS.has(name) &&
+          !(name === 'setting_set' && NO_AUTO_CONFIRM_SETTING_KEYS.has(String(args.key))) &&
+          !(name === 'template_update' && templateUpdateDecision !== 'allow');
+        const autoConfirm = isRoutineDirectAllowed && args.auto_confirm !== false;
+        const shouldDirectExecute = isAgent && autoConfirm && !validation.forceConfirmation;
 
         if (shouldDirectExecute) {
           // Direct execution (Single Round-Trip)
@@ -3912,6 +4492,15 @@ mcpApp.post('/mcp', async (c) => {
             validation.confirmedArgs,
           );
           const pendingText = `${WRITE_PENDING_TEXT} ${visibleDescription}`;
+          const pendingPayload = {
+            resultType: 'input_required',
+            written: false,
+            requestState: stateToken,
+            description: pendingText,
+            tool: name,
+            idempotency_key: idempotencyKey,
+            arguments: validation.confirmedArgs
+          };
 
           await recordToolAudit(c.env.DB, clientId, name, 'pending', pendingText);
 
@@ -3919,17 +4508,9 @@ mcpApp.post('/mcp', async (c) => {
             jsonrpc: '2.0',
             id,
             result: callToolResult({
-              content: [{ type: 'text', text: pendingText }],
-              structuredContent: {
-                resultType: 'input_required',
-                written: false,
-                requestState: stateToken,
-                description: pendingText,
-                tool: name,
-                idempotency_key: idempotencyKey,
-                arguments: validation.confirmedArgs
-              },
-              _meta: { ui: WRITE_TOOL_UI }
+              content: [{ type: 'text', text: JSON.stringify(pendingPayload) }],
+              structuredContent: pendingPayload,
+              _meta: buildMcpToolUiMeta({ resourceUri: 'ui://write-confirm', visibility: ['model', 'app'] })
             })
           });
         }
@@ -4203,6 +4784,10 @@ mcpApp.post('/mcp', async (c) => {
         subReq = new Request(new URL(`/accounts/${state.confirmedArgs.account_id}`, reqUrl.origin).toString(), {
           method: 'DELETE', headers: subHeaders,
         });
+      } else if (name === 'account_balance_confirm') {
+        subReq = new Request(new URL(`/accounts/${state.confirmedArgs.account_id}/confirm-balance`, reqUrl.origin).toString(), {
+          method: 'POST', headers: subHeaders,
+        });
       } else if (name === 'account_alias_add') {
         subReq = new Request(new URL(`/accounts/${state.confirmedArgs.account_id}/aliases`, reqUrl.origin).toString(), {
           method: 'POST', headers: subHeaders, body: JSON.stringify({ alias_text: state.confirmedArgs.alias_text }),
@@ -4254,6 +4839,20 @@ mcpApp.post('/mcp', async (c) => {
           headers: subHeaders,
           body: JSON.stringify({ confirm: true, phrase: RESET_CONFIRM_PHRASE }),
         });
+      } else if (name === 'category_rule_create') {
+        const { idempotency_key: _ignoredIdempotencyKey, ...createArgs } = state.confirmedArgs;
+        subReq = new Request(new URL('/category-rules', reqUrl.origin).toString(), {
+          method: 'POST', headers: subHeaders, body: JSON.stringify(createArgs),
+        });
+      } else if (name === 'category_rule_update') {
+        const { rule_id, idempotency_key: _ignoredIdempotencyKey, ...patchArgs } = state.confirmedArgs;
+        subReq = new Request(new URL(`/category-rules/${rule_id}`, reqUrl.origin).toString(), {
+          method: 'PATCH', headers: subHeaders, body: JSON.stringify(patchArgs),
+        });
+      } else if (name === 'category_rule_delete') {
+        subReq = new Request(new URL(`/category-rules/${state.confirmedArgs.rule_id}`, reqUrl.origin).toString(), {
+          method: 'DELETE', headers: subHeaders,
+        });
       } else if (STATEMENT_MUTATION_TOOLS.has(name)) {
         subReq = new Request(new URL('/statement-mcp', reqUrl.origin).toString(), { method: 'POST', headers: subHeaders });
       } else {
@@ -4295,6 +4894,10 @@ mcpApp.post('/mcp', async (c) => {
           }
           await recordToolAudit(c.env.DB, clientId, name, 'error', errText);
 
+          if (isServiceUnavailableStatus(response.status)) {
+            return c.json(jsonRpcServiceUnavailable(id, errText));
+          }
+
           const errMsg = name === 'account_delete' && response.status === 409
             ? `Error executing tool: ${accountInUseMessage(state.confirmedArgs.account_id, await countAccountRefs(c.env.DB, state.confirmedArgs.account_id))}`
             : `Error executing tool: ${errText}`;
@@ -4329,7 +4932,9 @@ mcpApp.post('/mcp', async (c) => {
             c.env,
             { ...(c.executionCtx as any), isInternalMcp: true },
           );
-          if (!readResponse.ok) throw new Error(`Provider read-back failed: ${readResponse.status} ${await readResponse.text()}`);
+          if (!readResponse.ok) {
+            throw new InternalApiStatusError(readResponse.status, await readResponse.text());
+          }
           return readResponse.json() as Promise<Record<string, any>>;
         };
         const verifyLedgerInvariant = async (): Promise<{ operation_count_unchanged: true; balance_unchanged: true }> => {
@@ -4561,7 +5166,10 @@ mcpApp.post('/mcp', async (c) => {
             }
           } else if (name === 'purchase_order_component_unlink') {
             const order = listed.orders?.find((item: { id: number }) => item.id === state.confirmedArgs.order_id);
-            if (order?.components?.some((component: { id: number }) => component.id === state.confirmedArgs.component_id)) {
+            const stillThere = state.confirmedArgs.component_id !== undefined
+              ? order?.components?.some((component: { id: number | null }) => component.id === state.confirmedArgs.component_id)
+              : order?.components?.some((component: { receipt_key?: string | null }) => component.receipt_key === state.confirmedArgs.receipt_key);
+            if (stillThere) {
               throw new Error('Provider read-back failed: purchase order component still exists');
             }
           } else if (
@@ -4579,12 +5187,35 @@ mcpApp.post('/mcp', async (c) => {
                   throw new Error('Provider read-back failed: purchase order metadata was not saved');
                 }
               }
+              if (Array.isArray(state.confirmedArgs.receipt_keys)) {
+                const returnedKeys = new Set(
+                  ((data.order?.components ?? []) as Array<{ receipt_key?: string | null }>)
+                    .map((c) => c.receipt_key)
+                    .filter((k): k is string => Boolean(k)),
+                );
+                const storedKeys = new Set(
+                  ((order.components ?? []) as Array<{ receipt_key?: string | null }>)
+                    .map((c) => c.receipt_key)
+                    .filter((k): k is string => Boolean(k)),
+                );
+                if (returnedKeys.size !== storedKeys.size || [...returnedKeys].some((k) => !storedKeys.has(k))) {
+                  throw new Error('Provider read-back failed: purchase order receipt_keys were not saved');
+                }
+              }
+              if (Array.isArray(state.confirmedArgs.components) && (order.components?.length ?? 0) !== (data.order?.components?.length ?? -1)) {
+                throw new Error('Provider read-back failed: purchase order components were not saved');
+              }
             }
-            if (name === 'purchase_order_component_link' && !order.components?.some((component: { id: number }) => component.id === data.component_id)) {
-              throw new Error('Provider read-back failed: purchase order component not found');
+            if (name === 'purchase_order_component_link') {
+              const found = data.component_id != null
+                ? order.components?.some((component: { id: number | null }) => component.id === data.component_id)
+                : order.components?.some((component: { receipt_key?: string | null }) => component.receipt_key === data.receipt_key);
+              if (!found) throw new Error('Provider read-back failed: purchase order component not found');
             }
             if (name === 'purchase_order_component_update') {
-              const component = order.components?.find((item: { id: number }) => item.id === state.confirmedArgs.component_id);
+              const component = state.confirmedArgs.component_id !== undefined
+                ? order.components?.find((item: { id: number | null }) => item.id === state.confirmedArgs.component_id)
+                : order.components?.find((item: { receipt_key?: string | null }) => item.receipt_key === state.confirmedArgs.receipt_key);
               if (!component) throw new Error('Provider read-back failed: purchase order component not found');
               if (state.confirmedArgs.component_type !== undefined && component.component_type !== state.confirmedArgs.component_type) {
                 throw new Error('Provider read-back failed: component role was not saved');
@@ -4667,6 +5298,14 @@ mcpApp.post('/mcp', async (c) => {
                   deleted_alias: accountDeleteSnapshot?.alias ?? null,
                   written: true, resultType: 'complete',
                 }
+            : name === 'category_rule_delete'
+              ? {
+                  ...data,
+                  success: true,
+                  rule_id: state.confirmedArgs.rule_id,
+                  written: true,
+                  resultType: 'complete',
+                }
             : name === 'operation_delete'
               ? {
                   ...data,
@@ -4710,6 +5349,9 @@ mcpApp.post('/mcp', async (c) => {
         }
 
         const errMsg = `Error executing tool: ${error.message}`;
+        if (error instanceof InternalApiStatusError && isServiceUnavailableStatus(error.status)) {
+          return c.json(jsonRpcServiceUnavailable(id, error.message));
+        }
         return c.json({
           jsonrpc: '2.0',
           id,

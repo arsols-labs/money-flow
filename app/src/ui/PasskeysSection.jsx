@@ -1,11 +1,11 @@
 // Devices and passkeys management.
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { startAuthentication, startRegistration } from '@simplewebauthn/browser';
 import {
   KeyRound, Plus, Trash2, Edit2, CheckCircle2, AlertCircle,
-  AlertTriangle, X, Shield,
+  AlertTriangle, X,
 } from 'lucide-react';
 import { api } from './api';
 import { CollapsibleSection } from './components';

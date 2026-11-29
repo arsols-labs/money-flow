@@ -1,6 +1,7 @@
 // Controls the order, visibility, and placement of blocks on the "Data" screen.
 // Isolated localStorage under the keys mf_data_layout_v1 and mf_data_filters_v1.
 import { readExpanded, writeExpanded } from './dataSections';
+import { readStorageItem, writeStorageItem, removeStorageItem } from './storage';
 
 export const DATA_STORAGE_KEY = 'mf_data_layout_v1';
 export const DATA_FILTERS_STORAGE_KEY = 'mf_data_filters_v1';
@@ -119,12 +120,8 @@ export function cloneConfig(config) {
  * filtering of unknown IDs, and filling in of missing blocks.
  */
 export function loadDataConfig() {
-  if (typeof localStorage === 'undefined') {
-    return cloneConfig(DEFAULT_DATA_CONFIG);
-  }
-
   try {
-    const raw = localStorage.getItem(DATA_STORAGE_KEY);
+    const raw = readStorageItem(DATA_STORAGE_KEY);
     if (!raw) return cloneConfig(DEFAULT_DATA_CONFIG);
 
     const parsed = JSON.parse(raw);
@@ -170,13 +167,13 @@ export function loadDataConfig() {
  * Saves the "Data" screen configuration to localStorage.
  */
 export function saveDataConfig(config) {
-  if (typeof localStorage === 'undefined' || !Array.isArray(config)) return;
+  if (!Array.isArray(config)) return;
   try {
     const payload = {
       version: 1,
       blocks: config.map(({ id, visible, column }) => ({ id, visible, column })),
     };
-    localStorage.setItem(DATA_STORAGE_KEY, JSON.stringify(payload));
+    writeStorageItem(DATA_STORAGE_KEY, JSON.stringify(payload));
   } catch {}
 }
 
@@ -184,11 +181,7 @@ export function saveDataConfig(config) {
  * Resets the "Data" screen configuration to the reference value and clears storage.
  */
 export function resetDataConfig() {
-  if (typeof localStorage !== 'undefined') {
-    try {
-      localStorage.removeItem(DATA_STORAGE_KEY);
-    } catch {}
-  }
+  removeStorageItem(DATA_STORAGE_KEY);
   return cloneConfig(DEFAULT_DATA_CONFIG);
 }
 
@@ -196,9 +189,8 @@ export function resetDataConfig() {
  * Loads filters and block states for the "Data" screen from localStorage.
  */
 export function loadDataFilters() {
-  if (typeof localStorage === 'undefined') return { ...DEFAULT_DATA_FILTERS };
   try {
-    const raw = localStorage.getItem(DATA_FILTERS_STORAGE_KEY);
+    const raw = readStorageItem(DATA_FILTERS_STORAGE_KEY);
     if (!raw) {
       // Fallback to the legacy store of expanded sections
       const legacyExpanded = readExpanded();
@@ -267,7 +259,7 @@ export function loadDataFilters() {
  * Saves filters and block states for the "Data" screen to localStorage.
  */
 export function saveDataFilters(filters) {
-  if (typeof localStorage === 'undefined' || !filters) return;
+  if (!filters) return;
   try {
     const payload = {
       search: filters.search ?? '',
@@ -283,7 +275,7 @@ export function saveDataFilters(filters) {
       pausedRecurringOpen: Boolean(filters.pausedRecurringOpen),
       operationsLimit: filters.operationsLimit ?? 10,
     };
-    localStorage.setItem(DATA_FILTERS_STORAGE_KEY, JSON.stringify(payload));
+    writeStorageItem(DATA_FILTERS_STORAGE_KEY, JSON.stringify(payload));
 
     // Sync with the legacy store for compatibility with external readers
     const openSections = [];
@@ -302,11 +294,7 @@ export function saveDataFilters(filters) {
  * Resets the saved "Data" screen filters to their default values.
  */
 export function resetDataFilters() {
-  if (typeof localStorage !== 'undefined') {
-    try {
-      localStorage.removeItem(DATA_FILTERS_STORAGE_KEY);
-    } catch {}
-  }
+  removeStorageItem(DATA_FILTERS_STORAGE_KEY);
   return { ...DEFAULT_DATA_FILTERS };
 }
 

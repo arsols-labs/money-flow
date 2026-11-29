@@ -1,6 +1,7 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { parseHttpUrl } from '../shared/http-url';
+import { handleExternalLinkClick } from './externalLink';
 
 /**
  * Compact i18n label for a fiscal/verification URL. Never prints the href.
@@ -21,7 +22,10 @@ export function ReceiptUrlLink({ url, className = 'receipt-url-link' }) {
       href={href}
       target="_blank"
       rel="noopener noreferrer"
-      onClick={stopRowToggle}
+      onClick={(e) => {
+        stopRowToggle(e);
+        handleExternalLinkClick(e, href);
+      }}
       onMouseDown={stopRowToggle}
     >
       {t('common.link')}

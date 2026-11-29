@@ -100,7 +100,12 @@ receiptGroupsApi.delete('/:id/receipts/*', async (c) => {
     const path = c.req.path;
     const at = path.indexOf(marker);
     if (at < 0) throw new ValidationError('RECEIPT_GROUP_FIELD_INVALID', { field: 'receipt_key' });
-    const receiptKey = decodeURIComponent(path.slice(at + marker.length));
+    let receiptKey: string;
+    try {
+      receiptKey = decodeURIComponent(path.slice(at + marker.length));
+    } catch {
+      throw new ValidationError('RECEIPT_GROUP_FIELD_INVALID', { field: 'receipt_key' });
+    }
     if (!receiptKey) throw new ValidationError('RECEIPT_GROUP_FIELD_INVALID', { field: 'receipt_key' });
     const result = await unlinkReceiptGroupMember(c.env.DB, id, receiptKey, idempotencyFrom(c));
     return c.json(result.body, result.status);

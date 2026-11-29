@@ -411,6 +411,7 @@ describe('MCP parity and backup compatibility', () => {
     const updatePreview = await callMcp('recurring_item_update', {
       recurring_item_id: created.id,
       auto_skip_overdue: false,
+      auto_confirm: false,
       idempotency_key: 'mcp-rec-upd-stale',
     });
     expect(updatePreview.result.structuredContent.resultType).toBe('input_required');

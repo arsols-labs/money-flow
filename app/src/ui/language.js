@@ -4,6 +4,8 @@
 // A first visit with no mf_lang uses the browser/region language, otherwise en.
 // A manual choice in the menu writes mf_lang and is no longer overridden by detection.
 
+import { readStorageItem, writeStorageItem } from './storage.js';
+
 export const LANGUAGE_STORAGE_KEY = 'mf_lang';
 export const DEFAULT_LANGUAGE = 'en';
 export const SUPPORTED_LANGUAGES = /** @type {const} */ (['en', 'ru', 'de', 'fr', 'es', 'pt', 'sr']);
@@ -136,14 +138,8 @@ export function detectBrowserLanguage(hints = {}) {
  * @returns {typeof SUPPORTED_LANGUAGES[number] | null}
  */
 export function peekStoredLanguage(storage) {
-  const store = storage ?? (typeof localStorage === 'undefined' ? null : localStorage);
-  if (!store) return null;
-  try {
-    const stored = store.getItem(LANGUAGE_STORAGE_KEY);
-    return isSupportedLanguage(stored) ? stored : null;
-  } catch {
-    return null;
-  }
+  const stored = readStorageItem(LANGUAGE_STORAGE_KEY, storage);
+  return isSupportedLanguage(stored) ? stored : null;
 }
 
 /**
@@ -170,13 +166,7 @@ export function readStoredLanguage(storage) {
  */
 export function persistLanguage(lng, storage) {
   if (!isSupportedLanguage(lng)) return;
-  const store = storage ?? (typeof localStorage === 'undefined' ? null : localStorage);
-  if (!store) return;
-  try {
-    store.setItem(LANGUAGE_STORAGE_KEY, lng);
-  } catch {
-    // quota / private mode — the language lasts for the session
-  }
+  writeStorageItem(LANGUAGE_STORAGE_KEY, lng, storage);
 }
 
 /**

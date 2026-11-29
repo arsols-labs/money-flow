@@ -1,10 +1,11 @@
 import { env } from 'cloudflare:test';
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import app from '../src/worker/index';
 import mcpApp from '../src/worker/mcp-server';
 import { createSessionCookie } from '../src/worker/auth';
 import type { Env } from '../src/worker/types';
 import { PURCHASE_ORDERS_EPOCH_KEY } from '../src/shared/purchase-orders';
+import { assertReceiptMembershipInvariants } from './receipt-membership-invariant';
 import { seedAllTestRules } from './seed-test-rules';
 
 const typedEnv = env as unknown as Env;
@@ -38,6 +39,10 @@ beforeEach(async () => {
   ).bind(clientId).run();
 });
 
+afterEach(async () => {
+  await assertReceiptMembershipInvariants(env.DB);
+});
+
 async function api(method: string, path: string, body?: unknown): Promise<Response> {
   return app.request(path, {
     method,
@@ -62,10 +67,16 @@ async function call(name: string, args: Record<string, unknown>, id: number, sco
   return response.json() as Promise<any>;
 }
 
+import { NO_AUTO_CONFIRM_WRITE_TOOLS } from '../src/shared/mcp-write-policy';
+
 async function confirm(name: string, args: Record<string, unknown>, key: string, id: number) {
-  const pending = await call(name, { ...args, idempotency_key: key }, id);
+  const step1Args = NO_AUTO_CONFIRM_WRITE_TOOLS.has(name)
+    ? { ...args, idempotency_key: key }
+    : { ...args, idempotency_key: key, auto_confirm: false };
+  const pending = await call(name, step1Args, id);
   expect(pending.result?.structuredContent?.resultType, JSON.stringify(pending)).toBe('input_required');
   expect(pending.result.structuredContent.written).toBe(false);
+  expect(JSON.parse(pending.result.content[0].text).requestState).toBe(pending.result.structuredContent.requestState);
   const complete = await call(name, {
     ...args,
     idempotency_key: key,
@@ -269,7 +280,7 @@ describe('MCP purchase-order lifecycle', () => {
     expect(bad.result.isError).toBe(true);
   });
 
-  it('rejects a missing order, a read-only write, and an operation-id link', async () => {
+  it('rejects a missing order, a read-only write, and reconfirm; supports op links and declarative updates (AC1/AC3/AC4/AC11)', async () => {
     const missing = await call('purchase_order_get', { order_id: 999999 }, 300);
     expect(missing.result.isError).toBe(true);
     expect(JSON.stringify(missing.result)).toMatch(/ORDER_NOT_FOUND/);
@@ -278,14 +289,121 @@ describe('MCP purchase-order lifecycle', () => {
       note: 'no',
       idempotency_key: 'idem-po-denied',
     }, 301, ['read']);
-    expect(denied.error.code).toBe(-32001);
-    const unsupported = await call('purchase_order_component_link', {
+    expect(denied.error.code).toBe(-32302);
+    const unsupported = await call('purchase_order_component_reconfirm', {
       order_id: 1,
-      component_type: 'goods',
-      operation_id: 1,
-      idempotency_key: 'idem-po-opid',
+      component_id: 1,
+      idempotency_key: 'idem-po-reconfirm',
     }, 302);
     expect(unsupported.result.structuredContent.resultType).not.toBe('input_required');
     expect(JSON.stringify(unsupported.result)).toMatch(/OPERATION_LINK_UNSUPPORTED/);
+
+    // AC1: Link non-fiscal URL-less adjustment operation via operation_id and verify complete order
+    const accRes = await api('POST', '/api/v2/accounts', {
+      name: 'Synth PO RSD', currency: 'RSD', owner: 'Synth', country: 'SRB', balance_minor: 500000,
+    });
+    const accId = ((await accRes.json()) as { account: { id: number } }).account.id;
+    await api('POST', '/api/v2/operations', {
+      date: '2026-11-24', account_id: accId, kind: 'expense', store: 'PerSu',
+      item: 'Groceries', fiscal_receipt_id: 'PERSU-PFR-9', amount_minor: -383388,
+    });
+    const adjRes = await api('POST', '/api/v2/operations', {
+      date: '2026-11-24', account_id: accId, kind: 'expense', store: 'Wolt',
+      item: 'Weight adjustment', fiscal_receipt_id: null, receipt_url: null, amount_minor: -2502,
+    });
+    const adj = ((await adjRes.json()) as { operation: { id: number } }).operation;
+    const order = await confirm('purchase_order_upsert', {
+      provider: 'wolt',
+      provider_order_id: 'wolt-order-9',
+      order_date: '2026-11-24',
+      order_total_minor: 385890,
+      order_total_currency: 'RSD',
+      order_total_source: 'provider_document',
+    }, 'idem-po-9', 310);
+    const orderId = order.result.structuredContent.order.id as number;
+
+    const addGoods = await call('purchase_order_update', {
+      order_id: orderId,
+      expected_revision: 0,
+      receipt_keys: ['pfr:PERSU-PFR-9'],
+      idempotency_key: 'idem-po-9-decl-add-pfr',
+      auto_confirm: true,
+    }, 311);
+    expect(addGoods.result.structuredContent.written).toBe(true);
+    expect(addGoods.result.structuredContent.order.revision).toBe(1);
+    expect(addGoods.result.structuredContent.order.status).toBe('mismatch');
+    expect(addGoods.result.structuredContent.order.difference_minor).toBe(2502);
+
+    // AC3/AC4/AC11: Additive declarative update with auto_confirm:true succeeds in 1 RTT without destructive/unlink tools
+    const staleAttempt = await call('purchase_order_update', {
+      order_id: orderId,
+      expected_revision: 0,
+      components: [
+        { component_type: 'goods', fiscal_receipt_id: 'PERSU-PFR-9' },
+        { component_type: 'other', operation_id: adj.id, label: 'Weight adjustment' },
+      ],
+      idempotency_key: 'idem-po-9-stale',
+      auto_confirm: true,
+    }, 312);
+    expect(staleAttempt.result.isError).toBe(true);
+    expect(JSON.stringify(staleAttempt.result)).toMatch(/ORDER_STALE/);
+
+    const additiveWithOp = await call('purchase_order_update', {
+      order_id: orderId,
+      expected_revision: 1,
+      components: [
+        { component_type: 'goods', fiscal_receipt_id: 'PERSU-PFR-9' },
+        { component_type: 'other', operation_id: adj.id, label: 'Weight adjustment' },
+      ],
+      idempotency_key: 'idem-po-9-decl-add-op',
+      auto_confirm: true,
+    }, 313);
+    expect(additiveWithOp.result.structuredContent.written).toBe(true);
+    expect(additiveWithOp.result.structuredContent.order.status).toBe('complete');
+    expect(additiveWithOp.result.structuredContent.order.difference_minor).toBe(0);
+    const opComp = additiveWithOp.result.structuredContent.order.components.find(
+      (c: { target_kind: string }) => c.target_kind === 'operation',
+    );
+    expect(opComp.receipt_key).toMatch(/^op:/);
+
+    // Role update on op: receipt via receipt_key
+    const roleEdit = await confirm('purchase_order_component_update', {
+      order_id: orderId,
+      receipt_key: opComp.receipt_key,
+      component_type: 'service_fee',
+      label: 'Updated label',
+    }, 'idem-po-9-role-key', 314);
+    expect(roleEdit.result.structuredContent.order.components.find(
+      (c: { receipt_key: string | null }) => c.receipt_key === opComp.receipt_key,
+    )).toMatchObject({ component_type: 'service_fee', label: 'Updated label' });
+
+    // Removal diff MUST block auto_confirm and force MRTR input_required with diff in description
+    const removalPending = await call('purchase_order_update', {
+      order_id: orderId,
+      expected_revision: 3,
+      receipt_keys: ['pfr:PERSU-PFR-9'],
+      idempotency_key: 'idem-po-9-remove',
+      auto_confirm: true,
+    }, 315);
+    expect(removalPending.result.structuredContent.resultType).toBe('input_required');
+    expect(removalPending.result.structuredContent.written).toBe(false);
+    expect(removalPending.result.structuredContent.description).toMatch(/remove 1/);
+    const removalDone = await call('purchase_order_update', {
+      order_id: orderId,
+      expected_revision: 3,
+      receipt_keys: ['pfr:PERSU-PFR-9'],
+      idempotency_key: 'idem-po-9-remove',
+      requestState: removalPending.result.structuredContent.requestState,
+    }, 316);
+    expect(removalDone.result.structuredContent.written).toBe(true);
+    expect(removalDone.result.structuredContent.order.components).toHaveLength(1);
+    expect(removalDone.result.structuredContent.order.revision).toBe(4);
+
+    // Non-destructive display_name rename via MCP purchase_order_update
+    const renamed = await confirm('purchase_order_update', {
+      order_id: orderId,
+      display_name: 'Заказ через Wolt в PerSu',
+    }, 'idem-po-9-rename', 317);
+    expect(renamed.result.structuredContent.order.display_name).toBe('Заказ через Wolt в PerSu');
   });
 });

@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { AlertCircle, AlertTriangle, Download, Upload, X } from 'lucide-react';
 import { api } from './api';
 import { useRefresh } from './RefreshContext';
+import { useRouter } from './router';
 
 function backupDownloadName(exportedAt) {
   const day = typeof exportedAt === 'string' && /^\d{4}-\d{2}-\d{2}/.test(exportedAt)
@@ -105,11 +106,15 @@ export default function BackupSection() {
     }
   }, []);
 
+  const { hash } = useRouter();
+
   useEffect(() => {
-    const hash = typeof window !== 'undefined' ? window.location.hash : '';
     if (hash === '#/data/backup') {
       document.getElementById('backup')?.scrollIntoView({ block: 'start' });
     }
+  }, [hash]);
+
+  useEffect(() => {
     refreshOmitted();
   }, [refreshOmitted]);
 

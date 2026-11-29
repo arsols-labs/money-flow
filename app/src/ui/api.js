@@ -53,7 +53,7 @@ async function request(path, options = {}) {
   return body;
 }
 
-export const api = {
+export const httpApiTransport = {
   publicConfig: () => request('/api/config'),
   me: () => request('/api/auth/me'),
   logout: () => request('/api/auth/logout', { method: 'POST' }),
@@ -117,7 +117,17 @@ export const api = {
   // Operations: expenses, income and refunds. The account is required, the currency
   // is not sent at all (it belongs to the account), and the amount updates the account
   // balance on the server: re-read accounts after any of these calls.
-  listOperations: () => request('/api/v2/operations'),
+  listOperations: (query = {}) => {
+    const params = new URLSearchParams();
+    if (query.limit !== undefined && query.limit !== null) params.set('limit', String(query.limit));
+    if (query.offset !== undefined && query.offset !== null) params.set('offset', String(query.offset));
+    if (query.q !== undefined && query.q !== null && String(query.q).trim() !== '') {
+      params.set('q', String(query.q).trim());
+    }
+    if (query.has_receipt) params.set('has_receipt', '1');
+    const suffix = params.toString();
+    return request(`/api/v2/operations${suffix ? `?${suffix}` : ''}`);
+  },
   createOperation: (payload) =>
     request('/api/v2/operations', { method: 'POST', body: JSON.stringify(payload) }),
   updateOperation: (id, patch) =>
@@ -152,6 +162,8 @@ export const api = {
   listPurchaseOrders: () => request('/api/v2/purchase-orders'),
   createPurchaseOrder: (body) =>
     request('/api/v2/purchase-orders', { method: 'POST', body: JSON.stringify(body) }),
+  updatePurchaseOrder: (id, body) =>
+    request(`/api/v2/purchase-orders/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deletePurchaseOrder: (id) =>
     request(`/api/v2/purchase-orders/${id}`, { method: 'DELETE' }),
   linkPurchaseOrderDocument: (id, body) =>
@@ -166,6 +178,8 @@ export const api = {
     }),
   unlinkPurchaseOrderComponent: (id, componentId) =>
     request(`/api/v2/purchase-orders/${id}/components/${componentId}`, { method: 'DELETE' }),
+  unlinkPurchaseOrderReceipt: (id, receiptKey) =>
+    request(`/api/v2/purchase-orders/${id}/receipts/${encodeURIComponent(receiptKey)}`, { method: 'DELETE' }),
   listReceiptGroups: (query = {}) => {
     const params = new URLSearchParams();
     if (query.q) params.set('q', query.q);
@@ -354,4 +368,43 @@ export const api = {
       body: JSON.stringify(body),
     }),
 };
+
+let activeTransport = httpApiTransport;
+
+/**
+ * Replaces the active API transport (e.g. with an MCP Apps `callServerTool` adapter).
+ * Partial transport objects inherit remaining methods from `httpApiTransport`.
+ *
+ * @param {Partial<typeof httpApiTransport>} transport
+ */
+export function setApiTransport(transport) {
+  if (!transport || typeof transport !== 'object') {
+    throw new TypeError('API transport must be an object');
+  }
+  activeTransport = { ...httpApiTransport, ...transport };
+}
+
+/**
+ * Restores the default HTTP API transport.
+ */
+export function resetApiTransport() {
+  activeTransport = httpApiTransport;
+}
+
+/**
+ * Returns the currently active API transport.
+ */
+export function getApiTransport() {
+  return activeTransport;
+}
+
+/** @type {typeof httpApiTransport} */
+export const api = /** @type {typeof httpApiTransport} */ (
+  Object.fromEntries(
+    Object.keys(httpApiTransport).map((method) => [
+      method,
+      (...args) => activeTransport[method](...args),
+    ]),
+  )
+);
 

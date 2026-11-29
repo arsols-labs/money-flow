@@ -13,6 +13,7 @@ import { ValidationError } from './api-error';
 import { parseHttpUrl } from '../shared/http-url';
 import { FISCAL_RECEIPT_ID_MAX_LENGTH, canonicalizePfr } from '../shared/fiscal-receipts';
 import {
+  COMPONENT_TYPES,
   PURCHASE_ORDERS_EPOCH_KEY,
   isIsoDateOnly,
   isLedgerEpoch,
@@ -90,8 +91,12 @@ export const EXCLUDED_FROM_BACKUP = [
   'oauth_clients',
   'oauth_consents',
   'oauth_tokens',
+  'oauth_consent_nonces',
   'mcp_audit_log',
+  'integrity_guard',
 ] as const;
+
+const COMPONENT_TYPE_SET = new Set<string>(COMPONENT_TYPES);
 
 // Typed confirm token for in-app reset. Stable across locales.
 export const RESET_CONFIRM_PHRASE = 'RESET';
@@ -164,7 +169,7 @@ const INSERT_ORDER: UserTableName[] = [
   'recurring_policy_bindings',
 ];
 
-const TABLE_COLUMNS: Record<UserTableName, readonly string[]> = {
+export const TABLE_COLUMNS: Record<UserTableName, readonly string[]> = {
   settings: ['key', 'value'],
   accounts: [
     'id', 'name', 'bank', 'type', 'owner', 'country', 'currency',
@@ -217,9 +222,9 @@ const TABLE_COLUMNS: Record<UserTableName, readonly string[]> = {
   purchase_orders: [
     'id', 'provider', 'provider_order_id', 'order_date', 'order_total_minor',
     'order_total_currency', 'order_total_source', 'order_total_reference', 'note',
-    'created_via', 'created_at', 'updated_at', 'kind', 'display_name',
+    'created_via', 'created_at', 'updated_at', 'kind', 'display_name', 'revision',
   ],
-  receipt_membership: ['id', 'order_id', 'receipt_key', 'ledger_epoch', 'created_at'],
+  receipt_membership: ['id', 'order_id', 'receipt_key', 'ledger_epoch', 'created_at', 'role', 'label'],
   receipt_group_requests: [
     'idempotency_key', 'operation', 'request_hash', 'status_code', 'response_json', 'created_at',
   ],
@@ -861,13 +866,20 @@ function normalizeRow(
       }
       row.display_name = displayName;
       if (row.kind === 'manual' && row.provider !== 'manual') rowInvalid(table, index, 'provider');
+      if (row.kind === 'provider' && row.provider === 'manual') rowInvalid(table, index, 'provider');
+      if (row.revision === null || row.revision === undefined) {
+        row.revision = 0;
+      } else {
+        const revision = asSafeInt(row.revision);
+        if (revision === null || revision < 0) rowInvalid(table, index, 'revision');
+        row.revision = revision;
+      }
       return row;
     }
     case 'purchase_order_components': {
       row.id = requireId(table, index, 'id', row.id);
       row.order_id = requireId(table, index, 'order_id', row.order_id);
-      const types = new Set(['goods', 'service_fee', 'delivery_fee', 'tip', 'discount', 'refund', 'other']);
-      if (typeof row.component_type !== 'string' || !types.has(row.component_type)) {
+      if (typeof row.component_type !== 'string' || !COMPONENT_TYPE_SET.has(row.component_type)) {
         rowInvalid(table, index, 'component_type');
       }
       if (row.target_kind !== 'pfr' && row.target_kind !== 'expected') {
@@ -918,6 +930,14 @@ function normalizeRow(
       }
       if (!isLedgerEpoch(row.ledger_epoch)) rowInvalid(table, index, 'ledger_epoch');
       row.created_at = requireIsoMoment(table, index, 'created_at', row.created_at);
+      if (row.role === null || row.role === undefined) {
+        row.role = null;
+      } else if (typeof row.role !== 'string' || !COMPONENT_TYPE_SET.has(row.role)) {
+        rowInvalid(table, index, 'role');
+      }
+      const label = asOptionalString(row.label);
+      if (label === undefined || (label !== null && label.length > 120)) rowInvalid(table, index, 'label');
+      row.label = label;
       return row;
     }
     case 'receipt_group_requests': {
@@ -1210,6 +1230,9 @@ function assertReferences(tables: BackupTables): void {
     'id',
     tables.purchase_orders.map((row) => row.id as number),
   );
+  const orderById = new Map<number, Record<string, unknown>>(
+    tables.purchase_orders.map((row) => [row.id as number, row]),
+  );
   uniqueOrFail(
     'purchase_orders',
     'provider_order_id',
@@ -1227,16 +1250,41 @@ function assertReferences(tables: BackupTables): void {
       row.pfr_canonical ? [row.pfr_canonical as string] : []
     )),
   );
+  const pfrCompOrderByPfr = new Map<string, number>();
   for (const row of tables.purchase_order_components) {
     if (!orderIds.has(row.order_id as number)) {
       refInvalid('purchase_order_components', 'order_id', row.order_id as number);
     }
+    if (orderById.get(row.order_id as number)?.kind !== 'provider') {
+      refInvalid('purchase_order_components', 'order_id', row.order_id as number);
+    }
+    if (row.target_kind === 'pfr' && typeof row.pfr_canonical === 'string') {
+      pfrCompOrderByPfr.set(row.pfr_canonical, row.order_id as number);
+    }
   }
   uniqueOrFail('receipt_membership', 'id', tables.receipt_membership.map((row) => row.id as number));
   uniqueOrFail('receipt_membership', 'receipt_key', tables.receipt_membership.map((row) => row.receipt_key as string));
+  const providerPfrMemberOrderByPfr = new Map<string, number>();
   for (const row of tables.receipt_membership) {
     if (!orderIds.has(row.order_id as number)) {
       refInvalid('receipt_membership', 'order_id', row.order_id as number);
+    }
+    if (
+      orderById.get(row.order_id as number)?.kind === 'provider'
+      && typeof row.receipt_key === 'string'
+      && row.receipt_key.startsWith('pfr:')
+    ) {
+      providerPfrMemberOrderByPfr.set(row.receipt_key.slice(4), row.order_id as number);
+    }
+  }
+  for (const [pfr, compOrderId] of pfrCompOrderByPfr) {
+    if (providerPfrMemberOrderByPfr.get(pfr) !== compOrderId) {
+      refInvalid('purchase_order_components', 'pfr_canonical', pfr);
+    }
+  }
+  for (const [pfr, memberOrderId] of providerPfrMemberOrderByPfr) {
+    if (pfrCompOrderByPfr.get(pfr) !== memberOrderId) {
+      refInvalid('receipt_membership', 'receipt_key', `pfr:${pfr}`);
     }
   }
   uniqueOrFail(
@@ -1289,6 +1337,7 @@ export function parseBackupDocument(body: unknown): BackupDocument {
   }
 
   const tables = {} as BackupTables;
+  const hasRawReceiptMembership = source.tables.receipt_membership !== undefined;
   for (const name of USER_TABLES) {
     const rows = source.tables[name];
     if (!Array.isArray(rows)) {
@@ -1303,6 +1352,22 @@ export function parseBackupDocument(body: unknown): BackupDocument {
       throw new ValidationError('BACKUP_TABLE_INVALID', { table: name });
     }
     tables[name] = rows.map((row, index) => normalizeRow(name, index, row));
+  }
+  if (!hasRawReceiptMembership && tables.purchase_order_components.length > 0) {
+    let nextMembershipId = 1;
+    for (const comp of tables.purchase_order_components) {
+      if (comp.target_kind === 'pfr' && typeof comp.pfr_canonical === 'string') {
+        tables.receipt_membership.push({
+          id: nextMembershipId++,
+          order_id: comp.order_id,
+          receipt_key: `pfr:${comp.pfr_canonical}`,
+          ledger_epoch: comp.ledger_epoch,
+          created_at: comp.created_at,
+          role: comp.component_type,
+          label: comp.label ?? null,
+        });
+      }
+    }
   }
   assertReferences(tables);
 
@@ -1366,7 +1431,22 @@ export function presentBackupExport(
 ): Record<string, unknown> {
   const orderCount = document.tables.purchase_orders.length;
   const componentCount = document.tables.purchase_order_components.length;
-  const tables: Record<string, Record<string, unknown>[]> = { ...document.tables };
+  const tables: Record<string, Record<string, unknown>[]> = {
+    ...document.tables,
+    purchase_orders: document.tables.purchase_orders.map((row) => {
+      if (row.revision === 0 || row.revision === null || row.revision === undefined) {
+        const { revision: _ignored, ...rest } = row;
+        return rest;
+      }
+      return row;
+    }),
+    receipt_membership: document.tables.receipt_membership.map((row) => {
+      const next: Record<string, unknown> = { ...row };
+      if (next.role === null || next.role === undefined) delete next.role;
+      if (next.label === null || next.label === undefined) delete next.label;
+      return next;
+    }),
+  };
   const omitOrders = options.compatV235 || (orderCount === 0 && componentCount === 0);
   if (omitOrders) {
     delete tables.purchase_orders;

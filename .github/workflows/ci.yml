@@ -35,6 +35,9 @@ jobs:
         working-directory: .
         run: node scripts/assert-public-fingerprints.mjs
 
+      - name: Lint UI
+        run: npm run lint
+
       - name: Typecheck
         run: npm run check
 

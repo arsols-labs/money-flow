@@ -9,6 +9,8 @@ import migration0026 from '../../migrations/0026_receipt_groups.sql';
 import migration0027 from '../../migrations/0027_receipt_group_rename.sql';
 import migration0028 from '../../migrations/0028_country_versioned_rules.sql';
 import migration0029 from '../../migrations/0029_recurring_auto_skip.sql';
+import migration0030 from '../../migrations/0030_receipt_membership_invariants.sql';
+import migration0031 from '../../migrations/0031_oauth_consent_nonces.sql';
 import seedSql from '../../scripts/seed-demo.sql';
 import { DEMO_SESSION_TTL_SECONDS } from './demo-flag';
 import { splitSqlStatements } from './sql-split';
@@ -29,6 +31,8 @@ const MIGRATION_SQL = [
   migration0027,
   migration0028,
   migration0029,
+  migration0030,
+  migration0031,
 ];
 
 function computeSeedFingerprint(source: string): string {
@@ -48,7 +52,7 @@ export const DEMO_SEED_FINGERPRINT = computeSeedFingerprint(seedSql);
 
 // Internal DO KV is not exported, restored or deleted with user SQL settings.
 const SCHEMA_VERSION_KEY = 'demo_schema_version';
-const SCHEMA_VERSION = 30;
+const SCHEMA_VERSION = 32;
 
 const KNOWN_DEMO_CURRENCIES: Readonly<Record<string, { minor_digits: number; symbol: string }>> = {
   USD: { minor_digits: 2, symbol: '$' },
@@ -135,9 +139,10 @@ function applyMissingSchema(sql: SqlStorage, script: string): void {
       if (columnNames(sql, table).has(column)) continue;
     }
     const tolerant = statement
-      .replace(/^CREATE TABLE\s+/i, 'CREATE TABLE IF NOT EXISTS ')
-      .replace(/^CREATE UNIQUE INDEX\s+/i, 'CREATE UNIQUE INDEX IF NOT EXISTS ')
-      .replace(/^CREATE INDEX\s+/i, 'CREATE INDEX IF NOT EXISTS ');
+      .replace(/^CREATE TABLE(?!\s+IF\s+NOT\s+EXISTS\b)\s+/i, 'CREATE TABLE IF NOT EXISTS ')
+      .replace(/^CREATE UNIQUE INDEX(?!\s+IF\s+NOT\s+EXISTS\b)\s+/i, 'CREATE UNIQUE INDEX IF NOT EXISTS ')
+      .replace(/^CREATE INDEX(?!\s+IF\s+NOT\s+EXISTS\b)\s+/i, 'CREATE INDEX IF NOT EXISTS ')
+      .replace(/^CREATE TRIGGER(?!\s+IF\s+NOT\s+EXISTS\b)\s+/i, 'CREATE TRIGGER IF NOT EXISTS ');
     try {
       sql.exec(tolerant).toArray();
     } catch (err) {
@@ -169,6 +174,8 @@ function upgradeStatementImport(sql: SqlStorage): void {
     applyMissingSchema(sql, migration0028);
   }
   applyMissingSchema(sql, migration0029);
+  applyMissingSchema(sql, migration0030);
+  applyMissingSchema(sql, migration0031);
 }
 
 function backfillMissingDemoCurrencyStandards(sql: SqlStorage): void {

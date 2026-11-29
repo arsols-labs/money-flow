@@ -14,6 +14,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import app from '../src/worker/index';
 import { createSessionCookie } from '../src/worker/auth';
 import {
+  claimConsentOnce,
   getOAuthHelpers,
   getOAuthProviderOptions,
   grantIdFromAuthorizeRedirect,
@@ -23,6 +24,7 @@ import {
   OAUTH_OWNER_USER_ID,
   OAUTH_REFRESH_TOKEN_TTL_SECONDS,
   oauthConsentId,
+  pruneExpiredConsentNonces,
   revokeOAuthTokenInDb,
 } from '../src/worker/oauth';
 import { logOAuth } from '../src/worker/oauth-log';
@@ -93,22 +95,31 @@ describe('grant id and token lifetime', () => {
 });
 
 describe('isTrustedOAuthRedirectUri', () => {
-  it('accepts an RFC 8252 loopback and Google Account Linking on the exact host', () => {
+  it('accepts RFC 8252 loopbacks and documented Google Connected Apps redirect URIs', () => {
     expect(isTrustedOAuthRedirectUri('http://127.0.0.1:8080/callback')).toBe(true);
     expect(isTrustedOAuthRedirectUri('http://localhost:3000/callback')).toBe(true);
     expect(isTrustedOAuthRedirectUri('http://127.0.0.1/callback')).toBe(true);
     expect(isTrustedOAuthRedirectUri('https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-1')).toBe(true);
+    expect(isTrustedOAuthRedirectUri('https://oauth-redirect-sandbox.googleusercontent.com/r/money-flow')).toBe(true);
+    expect(isTrustedOAuthRedirectUri('https://oauth-redirect-test.googleusercontent.com/r/money-flow')).toBe(true);
+    expect(isTrustedOAuthRedirectUri('https://oauth-redirect.googleusercontent.com/a/money-flow')).toBe(true);
+    expect(isTrustedOAuthRedirectUri('https://oauth-redirect-sandbox.googleusercontent.com/a/money-flow')).toBe(true);
+    expect(isTrustedOAuthRedirectUri('https://oauth-redirect-test.googleusercontent.com/a/money-flow')).toBe(true);
     expect(isTrustedOAuthRedirectUri('https://developers.google.com/oauthredirect')).toBe(true);
     expect(isTrustedOAuthRedirectUri('https://gemini.google.com/oauth/callback')).toBe(true);
   });
 
-  it('rejects userinfo, a foreign host, and a prefix-lookalike', () => {
+  it('rejects userinfo, foreign hosts, prefix lookalikes, and unscoped googleusercontent paths', () => {
     expect(isTrustedOAuthRedirectUri('http://127.0.0.1:8080@evil-attacker.example/callback')).toBe(false);
     expect(isTrustedOAuthRedirectUri('http://localhost:3000@evil.example/callback')).toBe(false);
     expect(isTrustedOAuthRedirectUri('https://evil-attacker.com/callback')).toBe(false);
-    expect(isTrustedOAuthRedirectUri('https://oauth-redirect.googleusercontent.com.evil.example/')).toBe(false);
+    expect(isTrustedOAuthRedirectUri('https://oauth-redirect.googleusercontent.com.evil.example/r/x')).toBe(false);
     expect(isTrustedOAuthRedirectUri('https://gemini.google.com.evil.example/')).toBe(false);
     expect(isTrustedOAuthRedirectUri('https://developers.google.com/not-oauth')).toBe(false);
+    expect(isTrustedOAuthRedirectUri('https://oauth-redirect.googleusercontent.com/')).toBe(false);
+    expect(isTrustedOAuthRedirectUri('https://oauth-redirect.googleusercontent.com/r/')).toBe(false);
+    expect(isTrustedOAuthRedirectUri('https://oauth-redirect-sandbox.googleusercontent.com/a/')).toBe(false);
+    expect(isTrustedOAuthRedirectUri('https://oauth-redirect-test.googleusercontent.com/other/x')).toBe(false);
     expect(isTrustedOAuthRedirectUri('not-a-url')).toBe(false);
   });
 });
@@ -119,6 +130,7 @@ describe('OAuth 2.1 Machine Clients & Consent', () => {
   beforeEach(async () => {
     // Clear the D1 tables before each test
     await env.DB.batch([
+      env.DB.prepare('DELETE FROM oauth_consent_nonces'),
       env.DB.prepare('DELETE FROM oauth_tokens'),
       env.DB.prepare('DELETE FROM oauth_consents'),
       env.DB.prepare('DELETE FROM oauth_clients'),
@@ -868,6 +880,216 @@ describe('OAuth 2.1 Machine Clients & Consent', () => {
         .all<{ id: string; revoked_at: string | null }>();
       expect(tokens.results).toHaveLength(1);
       expect(tokens.results[0]!.revoked_at).toBeNull();
+    });
+
+    it('allows only one winner when concurrent consent POSTs race on the same CSRF token', async () => {
+      const helpers = getOAuthHelpers(env as unknown as Env);
+      const redirectUri = 'https://concurrent.example/oauth/callback';
+      const client = await helpers.createClient({
+        clientName: 'Concurrent Consent Client',
+        redirectUris: [redirectUri],
+        tokenEndpointAuthMethod: 'none',
+      });
+      const { challenge } = await generatePkce();
+      const authQuery = `response_type=code&client_id=${client.clientId}&redirect_uri=${encodeURIComponent(
+        redirectUri,
+      )}&scope=read%20write&state=race_state&code_challenge=${challenge}&code_challenge_method=S256&resource=${encodeURIComponent(
+        TEST_RESOURCE_URI,
+      )}`;
+
+      const getRes = await app.request(
+        `https://auth.example.com/api/auth/oauth/authorize?${authQuery}`,
+        { headers: { Cookie: cookie } },
+        env as unknown as Env,
+      );
+      expect(getRes.status).toBe(200);
+      const csrfToken = (await getRes.text()).match(/name="csrf_token" value="([^"]+)"/)![1]!;
+
+      const buildAllow = () => {
+        const postForm = new FormData();
+        postForm.append('csrf_token', csrfToken);
+        postForm.append('client_id', client.clientId);
+        postForm.append('redirect_uri', redirectUri);
+        postForm.append('state', 'race_state');
+        postForm.append('scope', 'read');
+        postForm.append('scope', 'write');
+        postForm.append('action', 'allow');
+        return postForm;
+      };
+
+      const responses = await Promise.all([0, 1, 2].map(() =>
+        app.request(
+          `https://auth.example.com/api/auth/oauth/authorize?${authQuery}`,
+          { method: 'POST', headers: { Cookie: cookie }, body: buildAllow() },
+          env as unknown as Env,
+        ),
+      ));
+
+      const statuses = responses.map((r) => r.status).sort((a, b) => a - b);
+      expect(statuses).toEqual([302, 409, 409]);
+
+      const winner = responses.find((r) => r.status === 302)!;
+      expect(new URL(winner.headers.get('Location')!).searchParams.get('code')).toBeTruthy();
+
+      const losers = responses.filter((r) => r.status === 409);
+      for (const loser of losers) {
+        expect(await loser.text()).toContain('Already confirming. Return to the app.');
+      }
+
+      const grants = await helpers.listUserGrants(OAUTH_OWNER_USER_ID);
+      expect(grants.items.filter((grant) => grant.clientId === client.clientId)).toHaveLength(1);
+      const tokens = await env.DB.prepare(
+        'SELECT id, revoked_at FROM oauth_tokens WHERE client_id = ?',
+      )
+        .bind(client.clientId)
+        .all<{ id: string; revoked_at: string | null }>();
+      expect(tokens.results).toHaveLength(1);
+      expect(tokens.results[0]!.revoked_at).toBeNull();
+    });
+
+    it('fails closed with 503 and creates zero grants if claiming the D1 consent nonce throws', async () => {
+      const helpers = getOAuthHelpers(env as unknown as Env);
+      const redirectUri = 'https://claim-fail.example/oauth/callback';
+      const client = await helpers.createClient({
+        clientName: 'Claim Fail Client',
+        redirectUris: [redirectUri],
+        tokenEndpointAuthMethod: 'none',
+      });
+      const { challenge } = await generatePkce();
+      const authQuery = `response_type=code&client_id=${client.clientId}&redirect_uri=${encodeURIComponent(
+        redirectUri,
+      )}&scope=read%20write&state=claim_fail&code_challenge=${challenge}&code_challenge_method=S256&resource=${encodeURIComponent(
+        TEST_RESOURCE_URI,
+      )}`;
+      const getRes = await app.request(
+        `https://auth.example.com/api/auth/oauth/authorize?${authQuery}`,
+        { headers: { Cookie: cookie } },
+        env as unknown as Env,
+      );
+      expect(getRes.status).toBe(200);
+      const csrfToken = (await getRes.text()).match(/name="csrf_token" value="([^"]+)"/)![1]!;
+
+      const failClaimDb = new Proxy(env.DB, {
+        get(target, prop, receiver) {
+          if (prop === 'prepare') {
+            return (sql: string) => {
+              if (sql.includes('INSERT OR IGNORE INTO oauth_consent_nonces')) {
+                return {
+                  bind: () => ({
+                    run: async () => {
+                      throw new Error('simulated D1 nonce claim failure');
+                    },
+                  }),
+                } as unknown as D1PreparedStatement;
+              }
+              return target.prepare(sql);
+            };
+          }
+          const value = Reflect.get(target, prop, receiver);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      }) as D1Database;
+
+      const failClaimEnv = new Proxy(env as unknown as Env, {
+        get(target, prop, receiver) {
+          if (prop === 'DB') return failClaimDb;
+          const value = Reflect.get(target, prop, receiver);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+
+      const form = new FormData();
+      form.append('csrf_token', csrfToken);
+      form.append('client_id', client.clientId);
+      form.append('redirect_uri', redirectUri);
+      form.append('state', 'claim_fail');
+      form.append('scope', 'read');
+      form.append('action', 'allow');
+
+      const postRes = await app.request(
+        `https://auth.example.com/api/auth/oauth/authorize?${authQuery}`,
+        { method: 'POST', headers: { Cookie: cookie }, body: form },
+        failClaimEnv,
+      );
+      expect(postRes.status).toBe(503);
+      const body = await postRes.json<{ error: { code: string } }>();
+      expect(body.error.code).toBe('OAUTH_GRANT_RECORD_FAILED');
+
+      const grants = await helpers.listUserGrants(OAUTH_OWNER_USER_ID);
+      expect(grants.items.filter((grant) => grant.clientId === client.clientId)).toHaveLength(0);
+    });
+
+    it('prunes expired consent nonces while keeping unexpired ones', async () => {
+      const nowSec = 1_700_000_000;
+      expect(await claimConsentOnce(env.DB, 'consent_once:expired', -10, nowSec)).toBe(true);
+      expect(await claimConsentOnce(env.DB, 'consent_once:active', 600, nowSec)).toBe(true);
+      expect(await claimConsentOnce(env.DB, 'consent_once:active', 600, nowSec)).toBe(false);
+
+      await pruneExpiredConsentNonces(env.DB, nowSec);
+
+      const rows = await env.DB.prepare('SELECT nonce_key FROM oauth_consent_nonces ORDER BY nonce_key')
+        .all<{ nonce_key: string }>();
+      expect(rows.results).toEqual([{ nonce_key: 'consent_once:active' }]);
+    });
+
+    it('retains a claimed consent nonce across the full CSRF validity window even after pruning', async () => {
+      vi.useFakeTimers();
+      try {
+        const startMs = 1_700_000_000_900; // 0.900 s into the second (sub-second boundary)
+        vi.setSystemTime(startMs);
+        const helpers = getOAuthHelpers(env as unknown as Env);
+        const redirectUri = 'https://boundary.example/oauth/callback';
+        const client = await helpers.createClient({
+          clientName: 'Boundary Client',
+          redirectUris: [redirectUri],
+          tokenEndpointAuthMethod: 'none',
+        });
+        const { challenge } = await generatePkce();
+        const authQuery = `response_type=code&client_id=${client.clientId}&redirect_uri=${encodeURIComponent(
+          redirectUri,
+        )}&scope=read&state=boundary_state&code_challenge=${challenge}&code_challenge_method=S256&resource=${encodeURIComponent(
+          TEST_RESOURCE_URI,
+        )}`;
+
+        const getRes = await app.request(
+          `https://auth.example.com/api/auth/oauth/authorize?${authQuery}`,
+          { headers: { Cookie: cookie } },
+          env as unknown as Env,
+        );
+        expect(getRes.status).toBe(200);
+        const csrfToken = (await getRes.text()).match(/name="csrf_token" value="([^"]+)"/)![1]!;
+
+        const buildAllow = () => {
+          const form = new FormData();
+          form.append('csrf_token', csrfToken);
+          form.append('client_id', client.clientId);
+          form.append('redirect_uri', redirectUri);
+          form.append('state', 'boundary_state');
+          form.append('scope', 'read');
+          form.append('action', 'allow');
+          return form;
+        };
+
+        const first = await app.request(
+          `https://auth.example.com/api/auth/oauth/authorize?${authQuery}`,
+          { method: 'POST', headers: { Cookie: cookie }, body: buildAllow() },
+          env as unknown as Env,
+        );
+        expect(first.status).toBe(302);
+
+        // Advance 599.1 s later: CSRF token is still within its 10-minute maxAge.
+        vi.setSystemTime(startMs + 599_100);
+        await pruneExpiredConsentNonces(env.DB);
+
+        const replay = await app.request(
+          `https://auth.example.com/api/auth/oauth/authorize?${authQuery}`,
+          { method: 'POST', headers: { Cookie: cookie }, body: buildAllow() },
+          env as unknown as Env,
+        );
+        expect(replay.status).toBe(409);
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 

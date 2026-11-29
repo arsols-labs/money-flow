@@ -9,7 +9,6 @@ import {
   moveBlock,
   reorderBlock,
   toggleBlockVisibility,
-  cloneConfig,
 } from './dashboardLayout';
 import { blockDescription, blockTitle } from './i18nLabels';
 

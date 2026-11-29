@@ -56,7 +56,7 @@ describe('demo schema upgrades', { timeout: 30_000 }, () => {
     await legacy(stub);
     await repeatAccess(stub);
     await runInDurableObject(stub, (_instance, state) => {
-      expect(state.storage.kv.get(VERSION_KEY)).toBe(30);
+      expect(state.storage.kv.get(VERSION_KEY)).toBe(32);
       const sets = state.storage.sql.exec<{ set_key: string }>('SELECT set_key FROM rule_sets ORDER BY set_key').toArray();
       expect(sets.map((row) => row.set_key)).toEqual(['migrated-category-rules', 'migrated-user-templates']);
       const entries = state.storage.sql.exec<{ entry_key: string }>('SELECT entry_key FROM rule_entries ORDER BY entry_key').toArray();
@@ -71,6 +71,22 @@ describe('demo schema upgrades', { timeout: 30_000 }, () => {
       const afterDaysCol = recurringCols.find((col) => col.name === 'auto_skip_after_days');
       expect(autoSkipCol?.dflt_value).toBe('0');
       expect(afterDaysCol?.dflt_value).toBe('1');
+      const poCols = state.storage.sql.exec<{ name: string; dflt_value: string | null }>(
+        'PRAGMA table_info(purchase_orders)',
+      ).toArray();
+      expect(poCols.find((col) => col.name === 'revision')?.dflt_value).toBe('0');
+      const rmCols = state.storage.sql.exec<{ name: string }>('PRAGMA table_info(receipt_membership)').toArray();
+      expect(rmCols.map((col) => col.name)).toEqual(expect.arrayContaining(['role', 'label']));
+      expect(state.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'integrity_guard'").toArray()).toHaveLength(1);
+      expect(state.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'oauth_consent_nonces'").toArray()).toHaveLength(1);
+      const triggers = state.storage.sql.exec<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name",
+      ).toArray().map((row) => row.name);
+      expect(triggers).toEqual(expect.arrayContaining([
+        'trg_operations_guard_claimed_identity_update',
+        'trg_operations_mint_receipt_token',
+        'trg_operations_release_membership_on_delete',
+      ]));
     });
     // User edits after migration must not be replaced on another schema check.
     await stub.ledgerQuery("UPDATE rule_entries SET payload_json = '{\"category\":\"Edited\"}' WHERE entry_key = 'legacy-1'", []);
@@ -129,7 +145,7 @@ describe('demo schema upgrades', { timeout: 30_000 }, () => {
     });
     await repeatAccess(stub);
     await runInDurableObject(stub, (_instance, state) => {
-      expect(state.storage.kv.get(VERSION_KEY)).toBe(30);
+      expect(state.storage.kv.get(VERSION_KEY)).toBe(32);
       expect(state.storage.sql.exec('SELECT * FROM rule_entries').toArray()).toHaveLength(2);
     });
   });
@@ -146,7 +162,7 @@ describe('demo schema upgrades', { timeout: 30_000 }, () => {
     await stub.ledgerQuery('DELETE FROM settings', []);
     await repeatAccess(stub);
     await runInDurableObject(stub, async (_instance, state) => {
-      expect(state.storage.kv.get(VERSION_KEY)).toBe(30);
+      expect(state.storage.kv.get(VERSION_KEY)).toBe(32);
       expect(state.storage.sql.exec('SELECT * FROM settings').toArray()).toEqual([]);
       expect(state.storage.sql.exec('SELECT * FROM rule_entries').toArray()).toEqual([]);
       for (const table of RULE_TABLES) {
@@ -181,7 +197,7 @@ describe('demo schema upgrades', { timeout: 30_000 }, () => {
 
     await repeatAccess(stub);
     await runInDurableObject(stub, (_instance, state) => {
-      expect(state.storage.kv.get(VERSION_KEY)).toBe(30);
+      expect(state.storage.kv.get(VERSION_KEY)).toBe(32);
       const sets = state.storage.sql.exec<{ set_key: string; state: string }>(
         "SELECT set_key, state FROM rule_sets WHERE domain = 'currency_standards'",
       ).toArray();
@@ -223,7 +239,7 @@ describe('demo schema upgrades', { timeout: 30_000 }, () => {
     await evictDurableObject(stub);
     await stub.ensureReady();
     await runInDurableObject(stub, (_instance, state) => {
-      expect(state.storage.kv.get(VERSION_KEY)).toBe(30);
+      expect(state.storage.kv.get(VERSION_KEY)).toBe(32);
       const sets = state.storage.sql.exec<{ set_key: string }>(
         "SELECT set_key FROM rule_sets WHERE domain = 'currency_standards'",
       ).toArray();
@@ -249,7 +265,7 @@ describe('demo schema upgrades', { timeout: 30_000 }, () => {
     });
     await repeatAccess(stub);
     await runInDurableObject(stub, (_instance, state) => {
-      expect(state.storage.kv.get(VERSION_KEY)).toBe(30);
+      expect(state.storage.kv.get(VERSION_KEY)).toBe(32);
       const baseSetting = state.storage.sql.exec<{ value: string }>(
         "SELECT value FROM settings WHERE key = 'base_currency'",
       ).one();

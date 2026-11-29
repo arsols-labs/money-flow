@@ -65,7 +65,7 @@ first if you prefer.
 
 The interactive script (TTY) will:
 
-1. Confirm Node.js 20+. If Node is missing or older than 20, it prints how to
+1. Confirm Node.js 22.13+. If Node is missing or older than 22.13, it prints how to
    install or upgrade from https://nodejs.org/ and stops (it does not fail
    silently).
 2. If `node_modules` or local Wrangler is missing, ask
@@ -335,9 +335,17 @@ Use a real Cloudflare account later (owner or bot). Unit tests do not log in.
 ## Development
 
 ```bash
-npm run build
+npm run build             # builds PWA + single-file MCP Apps bundles
+npm run build:mcp         # builds dist/client/mcp-apps/{app,write-confirm}.html & checks budgets
 npx wrangler dev --port 8787
+npm run lint
 npm run check
-npm test                  # vitest (workerd) + setup-script unit tests
+npm test                  # vitest (unit + ui + workerd) + setup-script unit tests
 npm run test:setup        # unit + mocked live-path tests; no live Cloudflare
 ```
+
+### MCP Apps (`src/mcp-app/`)
+
+- `ui://money-flow/app` (`dist/client/mcp-apps/app.html`) and `ui://money-flow/write-confirm` (`dist/client/mcp-apps/write-confirm.html`) are built as self-contained single-file bundles sharing `src/ui/` components, AA semantic tokens, and the 7-locale dictionaries via `scripts/build-mcp-apps.mjs` (`vite.mcp.config.ts`), which also enforces bundle size budgets.
+- `public/_headers` enforces `X-Frame-Options: DENY`, `Content-Security-Policy: frame-ancestors 'none'`, and `X-Content-Type-Options: nosniff` on raw `/mcp-apps/*` HTTP routes while hosts fetch them over `resources/read` via Worker `ASSETS.fetch`.
+- Security boundaries: `connectDomains` stays empty so all MCP App I/O routes through host `callServerTool`; `#/access` (OAuth clients/tokens) and `#/data/backup` remain PWA-only external-link cards rather than embedded widget mutations.

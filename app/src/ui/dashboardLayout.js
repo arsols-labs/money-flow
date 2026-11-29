@@ -1,5 +1,6 @@
 // Controls the order, visibility, and placement of blocks on the "Pulse" dashboard.
 // Isolated localStorage under the key mf_dashboard_layout_v1.
+import { readStorageItem, writeStorageItem, removeStorageItem } from './storage';
 
 export const DASHBOARD_STORAGE_KEY = 'mf_dashboard_layout_v1';
 export const PULSE_FILTERS_STORAGE_KEY = 'mf_pulse_filters_v1';
@@ -97,12 +98,8 @@ export function cloneConfig(config) {
  * filtering of unknown IDs, and filling in of missing blocks.
  */
 export function loadDashboardConfig() {
-  if (typeof localStorage === 'undefined') {
-    return cloneConfig(DEFAULT_DASHBOARD_CONFIG);
-  }
-
   try {
-    const raw = localStorage.getItem(DASHBOARD_STORAGE_KEY);
+    const raw = readStorageItem(DASHBOARD_STORAGE_KEY);
     if (!raw) return cloneConfig(DEFAULT_DASHBOARD_CONFIG);
 
     const parsed = JSON.parse(raw);
@@ -148,13 +145,12 @@ export function loadDashboardConfig() {
  * Saves the configuration to localStorage.
  */
 export function saveDashboardConfig(config) {
-  if (typeof localStorage === 'undefined') return;
   try {
     const payload = {
       version: 1,
       blocks: config.map(({ id, visible, column }) => ({ id, visible, column })),
     };
-    localStorage.setItem(DASHBOARD_STORAGE_KEY, JSON.stringify(payload));
+    writeStorageItem(DASHBOARD_STORAGE_KEY, JSON.stringify(payload));
   } catch {}
 }
 
@@ -162,11 +158,7 @@ export function saveDashboardConfig(config) {
  * Resets the configuration to the factory value and clears storage.
  */
 export function resetDashboardConfig() {
-  if (typeof localStorage !== 'undefined') {
-    try {
-      localStorage.removeItem(DASHBOARD_STORAGE_KEY);
-    } catch {}
-  }
+  removeStorageItem(DASHBOARD_STORAGE_KEY);
   return cloneConfig(DEFAULT_DASHBOARD_CONFIG);
 }
 
@@ -230,9 +222,8 @@ export function setBlockColumn(config, id, column, blockDefs = DASHBOARD_BLOCK_D
  * Loads saved filters for "Pulse" blocks from localStorage.
  */
 export function loadPulseFilters() {
-  if (typeof localStorage === 'undefined') return { ...DEFAULT_PULSE_FILTERS };
   try {
-    const raw = localStorage.getItem(PULSE_FILTERS_STORAGE_KEY);
+    const raw = readStorageItem(PULSE_FILTERS_STORAGE_KEY);
     if (!raw) return { ...DEFAULT_PULSE_FILTERS };
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return { ...DEFAULT_PULSE_FILTERS };
@@ -274,9 +265,9 @@ export function loadPulseFilters() {
  * Saves filters for "Pulse" blocks to localStorage.
  */
 export function savePulseFilters(filters) {
-  if (typeof localStorage === 'undefined' || !filters) return;
+  if (!filters) return;
   try {
-    localStorage.setItem(PULSE_FILTERS_STORAGE_KEY, JSON.stringify(filters));
+    writeStorageItem(PULSE_FILTERS_STORAGE_KEY, JSON.stringify(filters));
   } catch {}
 }
 
@@ -284,11 +275,7 @@ export function savePulseFilters(filters) {
  * Resets the saved filters to their default values.
  */
 export function resetPulseFilters() {
-  if (typeof localStorage !== 'undefined') {
-    try {
-      localStorage.removeItem(PULSE_FILTERS_STORAGE_KEY);
-    } catch {}
-  }
+  removeStorageItem(PULSE_FILTERS_STORAGE_KEY);
   return { ...DEFAULT_PULSE_FILTERS };
 }
 

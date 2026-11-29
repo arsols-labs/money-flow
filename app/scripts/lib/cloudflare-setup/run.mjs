@@ -7,6 +7,7 @@ import {
   DEFAULT_WORKER_NAME,
   LOCAL_CONFIG_NAME,
   MIN_NODE_MAJOR,
+  MIN_NODE_MINOR,
   STATE_FILE_NAME,
 } from './constants.mjs';
 import {
@@ -40,7 +41,7 @@ import {
   isReservedProductionName,
   isReservedProductionResourceId,
   isStableWorkersDevHost,
-  parseNodeMajor,
+  isSupportedNodeVersion,
   validateAppDomain,
   validateHostname,
   validateHostnameMode,
@@ -509,8 +510,7 @@ export async function runSetup(options = {}) {
   }
 
   const nodeVersionLabel = env.NODE_VERSION?.replace(/^v/, '') ?? process.versions.node;
-  const nodeMajor = parseNodeMajor(nodeVersionLabel);
-  if (nodeMajor < MIN_NODE_MAJOR) {
+  if (!isSupportedNodeVersion(nodeVersionLabel, MIN_NODE_MAJOR, MIN_NODE_MINOR)) {
     throw new SetupError(formatNodeRequirementError(nodeVersionLabel), {
       code: 'node',
       hint: 'https://nodejs.org/',

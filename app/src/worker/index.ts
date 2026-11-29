@@ -18,13 +18,16 @@ import {
   ceremonyCookie,
 } from './auth';
 import apiV2 from './api';
-import mcpApp from './mcp-server';
+import mcpApp, { MCP_ERROR_USER_RATE_LIMITED } from './mcp-server';
 import {
+  claimConsentOnce,
   createOAuthProvider,
   getOAuthHelpers,
   grantIdFromAuthorizeRedirect,
   isRegisteredRedirectOrLoopbackVariant,
+  pruneExpiredConsentNonces,
   recordOAuthGrantAtomic,
+  releaseConsentOnce,
   revokeOlderGrantsForClient,
   tokenRequestLogFields,
   type TokenErrorLogFields,
@@ -292,10 +295,6 @@ function oauthRedirectHost(redirectUri: string): string | undefined {
   } catch {
     return undefined;
   }
-}
-
-function oauthKv(env: Env): KVNamespace {
-  return env.OAUTH_KV || env.KV;
 }
 
 const CONSENT_ALREADY_CONFIRMING_HTML =
@@ -638,8 +637,18 @@ app.post('/api/auth/oauth/authorize', async (c) => {
       },
     });
   }
-  const seen = await oauthKv(c.env).get(onceKey);
-  if (seen) {
+  let claimed = false;
+  try {
+    claimed = await claimConsentOnce(c.env.DB, onceKey, CONSENT_ONCE_TTL_SECONDS);
+  } catch (claimError) {
+    logOAuth('error', 'oauth.consent_once_claim_failed', {
+      reqId: oauthRequestId(c),
+      clientId: client.clientId,
+      err: errInfo(claimError),
+    });
+    return fail(c, 'OAUTH_GRANT_RECORD_FAILED', 503);
+  }
+  if (!claimed) {
     logOAuth('warn', 'oauth.duplicate_submit', {
       clientId: client.clientId,
       redirectHost: oauthRedirectHost(oauthRequest.redirectUri),
@@ -653,7 +662,6 @@ app.post('/api/auth/oauth/authorize', async (c) => {
       },
     });
   }
-  await oauthKv(c.env).put(onceKey, '1', { expirationTtl: CONSENT_ONCE_TTL_SECONDS });
 
   let grantId: string | null = null;
   try {
@@ -715,19 +723,22 @@ app.post('/api/auth/oauth/authorize', async (c) => {
     });
     const recordedGrantId = grantId;
     safeExecutionCtx(c).waitUntil(
-      revokeOlderGrantsForClient(
-        oauthHelpers,
-        c.env.DB,
-        client.clientId,
-        oauthRequest.redirectUri,
-        recordedGrantId,
-      ).catch((revokeError) => {
-        logOAuth('warn', 'oauth.old_grant_revoke_failed', {
-          reqId: oauthRequestId(c),
-          clientId: client.clientId,
-          err: errInfo(revokeError),
-        });
-      }),
+      Promise.all([
+        pruneExpiredConsentNonces(c.env.DB).catch(() => {}),
+        revokeOlderGrantsForClient(
+          oauthHelpers,
+          c.env.DB,
+          client.clientId,
+          oauthRequest.redirectUri,
+          recordedGrantId,
+        ).catch((revokeError) => {
+          logOAuth('warn', 'oauth.old_grant_revoke_failed', {
+            reqId: oauthRequestId(c),
+            clientId: client.clientId,
+            err: errInfo(revokeError),
+          });
+        }),
+      ]),
     );
     return authorizeResponse;
   } catch (e) {
@@ -746,9 +757,9 @@ app.post('/api/auth/oauth/authorize', async (c) => {
         });
       });
     }
-    // The marker was taken before completeAuthorization. Release it so the same
+    // The marker was claimed before completeAuthorization. Release it so the same
     // form can be submitted again. A successful allow keeps the marker.
-    await oauthKv(c.env).delete(onceKey).catch((deleteError) => {
+    await releaseConsentOnce(c.env.DB, onceKey).catch((deleteError) => {
       logOAuth('warn', 'oauth.consent_once_release_failed', {
         reqId: oauthRequestId(c),
         clientId: client.clientId,
@@ -824,17 +835,49 @@ app.all('/api/auth/oauth/register', async (c) => {
   return getOAuthProviderForRequest(c.req.raw, c.env).fetch(c.req.raw, c.env, safeExecutionCtx(c) as any);
 });
 
-app.all('/mcp', async (c) => {
-  const limited = await rejectIfRateLimited(c, 'mcpDispatch');
-  if (limited) return limited;
-  return getOAuthProviderForRequest(c.req.raw, c.env).fetch(c.req.raw, c.env, safeExecutionCtx(c) as any);
-});
+async function extractJsonRpcIdForRateLimit(c: Context<{ Bindings: Env }>): Promise<string | number | null> {
+  try {
+    const rawBody = await c.req.text();
+    if (rawBody.length === 0 || rawBody.length > 65536) return null;
+    const parsed = JSON.parse(rawBody) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const rawId = (parsed as { id?: unknown }).id;
+    if (typeof rawId === 'string' || (typeof rawId === 'number' && Number.isFinite(rawId))) {
+      return rawId;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 
-app.all('/mcp/*', async (c) => {
+async function handleMcpRoute(c: Context<{ Bindings: Env }>) {
   const limited = await rejectIfRateLimited(c, 'mcpDispatch');
-  if (limited) return limited;
+  if (limited) {
+    if (c.req.method === 'POST') {
+      const headers = new Headers(limited.headers);
+      headers.set('Content-Type', 'application/json; charset=utf-8');
+      const requestId = await extractJsonRpcIdForRateLimit(c);
+      return new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          error: {
+            code: MCP_ERROR_USER_RATE_LIMITED,
+            message: 'USER_RATE_LIMITED: Too many MCP requests. Please retry after the Retry-After delay.',
+          },
+          id: requestId,
+        }),
+        { status: 429, headers },
+      );
+    }
+    return limited;
+  }
   return getOAuthProviderForRequest(c.req.raw, c.env).fetch(c.req.raw, c.env, safeExecutionCtx(c) as any);
-});
+}
+
+app.all('/mcp', handleMcpRoute);
+
+app.all('/mcp/*', handleMcpRoute);
 
 // Before the catch-all: otherwise every /api/v2/* route would hit the shared 404 below.
 app.route('/api/v2', apiV2);

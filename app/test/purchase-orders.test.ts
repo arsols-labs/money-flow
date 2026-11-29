@@ -1,14 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import { canonicalizePfr } from '../src/shared/fiscal-receipts';
 import {
+  formatProviderName,
+  isAllowedProviderOrderSlug,
   orderSearchState,
   partitionReceiptCards,
   projectOrders,
+  resolveProviderOrderPlace,
   type OrderComponentRow,
   type OrderLedgerOp,
+  type OrderMembershipRow,
   type OrderRow,
 } from '../src/shared/purchase-orders';
 import { groupFiscalReceipts } from '../src/shared/fiscal-receipts';
+import { TEST_CURRENCY_CATALOG } from './seed-test-rules';
 
 const EPOCH = '11111111-1111-4111-8111-111111111111';
 
@@ -217,5 +222,180 @@ describe('receipt partition', () => {
     expect(renderedIds).toHaveLength(groups.length);
     const search = orderSearchState(projected[0]!, view.nested[0]!.cards, 'goods');
     expect(search.visible).toBe(true);
+  });
+
+  it('computes difference_minor in projectOrders and rejects reserved manual provider slug', () => {
+    expect(isAllowedProviderOrderSlug('wolt')).toBe(true);
+    expect(isAllowedProviderOrderSlug('manual')).toBe(false);
+
+    const complete = projectOrders(
+      [order({ id: 1, order_total_minor: 1250 })],
+      [pfrComponent({ id: 1, pfr_canonical: 'AAAAAAAA-BBBBBBBB-1' })],
+      [{ id: 10, kind: 'expense', amount_minor: -1250, currency: 'RSD', fiscal_receipt_id: 'AAAAAAAA-BBBBBBBB-1' }],
+      EPOCH,
+    )[0];
+    expect(complete?.status).toBe('complete');
+    expect(complete?.difference_minor).toBe(0);
+
+    const mismatch = projectOrders(
+      [order({ id: 2, order_total_minor: 1500 })],
+      [pfrComponent({ id: 2, order_id: 2, pfr_canonical: 'AAAAAAAA-BBBBBBBB-1' })],
+      [{ id: 10, kind: 'expense', amount_minor: -1250, currency: 'RSD', fiscal_receipt_id: 'AAAAAAAA-BBBBBBBB-1' }],
+      EPOCH,
+    )[0];
+    expect(mismatch?.status).toBe('mismatch');
+    expect(mismatch?.difference_minor).toBe(250);
+
+    const unknown = projectOrders(
+      [order({ id: 3, order_total_minor: null, order_total_currency: null, order_total_source: null })],
+      [pfrComponent({ id: 3, order_id: 3, pfr_canonical: 'AAAAAAAA-BBBBBBBB-1' })],
+      [{ id: 10, kind: 'expense', amount_minor: -1250, currency: 'RSD', fiscal_receipt_id: 'AAAAAAAA-BBBBBBBB-1' }],
+      EPOCH,
+    )[0];
+    expect(unknown?.status).toBe('unknown');
+    expect(unknown?.difference_minor).toBeNull();
+  });
+
+  it('projects op: memberships onto provider orders, nests url-less claimed ops, and detects cross-order conflicts', () => {
+    const token = 'aaaaaaaa-bbbb-4ccc-8ddd-000000000009';
+    const membership: OrderMembershipRow = {
+      id: 1,
+      order_id: 1,
+      receipt_key: `op:${token}`,
+      ledger_epoch: EPOCH,
+      role: 'other',
+      label: 'Wolt adjustment',
+    };
+    const [okOrder] = projectOrders(
+      [order({ id: 1, order_total_minor: 385890, revision: 2 })],
+      [pfrComponent({ id: 1, pfr_canonical: 'AAAAAAAA-BBBBBBBB-1' })],
+      [
+        { id: 10, kind: 'expense', amount_minor: -383388, currency: 'RSD', fiscal_receipt_id: 'AAAAAAAA-BBBBBBBB-1' },
+        { id: 11, kind: 'expense', amount_minor: -2502, currency: 'RSD', fiscal_receipt_id: null, receipt_identity_token: token },
+      ],
+      EPOCH,
+      [membership],
+    );
+    expect(okOrder?.revision).toBe(2);
+    expect(okOrder?.status).toBe('complete');
+    expect(okOrder?.difference_minor).toBe(0);
+    expect(okOrder?.posted[0]?.posted_total_minor).toBe(385890);
+    expect(okOrder?.components).toHaveLength(2);
+    expect(okOrder?.components[1]).toMatchObject({
+      id: null,
+      target_kind: 'operation',
+      receipt_key: `op:${token}`,
+      operation_token: token,
+      label: 'Wolt adjustment',
+      resolved: true,
+      operation_ids: [11],
+    });
+
+    const cards = groupFiscalReceipts([
+      {
+        id: 10, date: '2026-11-01', account_id: 1, kind: 'expense', store: 'PerSu', item: 'Basket',
+        category: null, subcategory: null, amount_minor: -383388, comment: null,
+        receipt_url: 'https://suf.purs.gov.rs/v/9', fiscal_receipt_id: 'AAAAAAAA-BBBBBBBB-1',
+        account_name: 'Card', currency: 'RSD', receipt_identity_token: null,
+      },
+      {
+        id: 11, date: '2026-11-01', account_id: 1, kind: 'expense', store: 'PerSu', item: 'Price diff',
+        category: null, subcategory: null, amount_minor: -2502, comment: null,
+        receipt_url: null, fiscal_receipt_id: null,
+        account_name: 'Card', currency: 'RSD', receipt_identity_token: token,
+      },
+    ], { claimedOperationTokens: new Set([token]) });
+    const partitioned = partitionReceiptCards(cards, [okOrder!]);
+    expect(partitioned.nested[0]?.cards).toHaveLength(2);
+    expect(partitioned.ungrouped).toEqual([]);
+
+    const [missingOpOrder] = projectOrders(
+      [order({ id: 1 })],
+      [],
+      [],
+      EPOCH,
+      [membership],
+    );
+    expect(missingOpOrder?.components[0]?.reason).toBe('op_missing');
+    expect(missingOpOrder?.status).toBe('partial');
+
+    const conflictOrders = projectOrders(
+      [order({ id: 1 }), order({ id: 2, provider_order_id: 'synthorder0002' })],
+      [pfrComponent({ id: 2, order_id: 2, pfr_canonical: 'BBBBBBBB-CCCCCCCC-2' })],
+      [{ id: 12, kind: 'expense', amount_minor: -500, currency: 'RSD', fiscal_receipt_id: 'BBBBBBBB-CCCCCCCC-2', receipt_identity_token: token }],
+      EPOCH,
+      [membership],
+    );
+    expect(conflictOrders.every((item) => item.conflict)).toBe(true);
+    expect(conflictOrders.flatMap((item) => item.components).every((c) => c.reason === 'conflict')).toBe(true);
+  });
+
+  it('resolves provider names, merchant places, FX base amounts, and searchable display_name/place', () => {
+    expect(formatProviderName('wolt')).toBe('Wolt');
+    expect(formatProviderName('uber_eats')).toBe('Uber Eats');
+
+    expect(
+      resolveProviderOrderPlace(['CRAFTER Karaburma', 'Wolt'], 'wolt', 'fallback note'),
+    ).toBe('CRAFTER Karaburma');
+    expect(
+      resolveProviderOrderPlace(['Wolt', null], 'wolt', 'PerSu Market Đeram'),
+    ).toBe('PerSu Market Đeram');
+    expect(
+      resolveProviderOrderPlace(['Wolt'], 'wolt', 'Line 1\nLine 2'),
+    ).toBeNull();
+
+    const ratesE9 = new Map([['RSD', 10_000_000], ['EUR', 1_000_000_000]]);
+    const [projected] = projectOrders(
+      [order({ id: 1, order_total_minor: 2000, display_name: 'Crafter Supplies', note: 'CRAFTER' })],
+      [
+        pfrComponent({ id: 1, pfr_canonical: 'AAAAAAAA-BBBBBBBB-1' }),
+        pfrComponent({ id: 2, pfr_canonical: 'CCCCCCCC-DDDDDDDD-2', component_type: 'service_fee' }),
+      ],
+      [
+        { id: 10, kind: 'expense', amount_minor: -1500, currency: 'RSD', fiscal_receipt_id: 'AAAAAAAA-BBBBBBBB-1', store: 'CRAFTER Karaburma' },
+        { id: 11, kind: 'expense', amount_minor: -500, currency: 'RSD', fiscal_receipt_id: 'CCCCCCCC-DDDDDDDD-2', store: 'Wolt' },
+      ],
+      EPOCH,
+      [],
+      {
+        ratesE9,
+        baseCurrency: 'USD',
+        fxAnchorCurrency: TEST_CURRENCY_CATALOG.fxAnchorCode,
+        currencyCatalog: TEST_CURRENCY_CATALOG,
+      },
+    );
+    expect(projected?.display_name).toBe('Crafter Supplies');
+    expect(projected?.place).toBe('CRAFTER Karaburma');
+    expect(projected?.base_currency).toBe('USD');
+    expect(projected?.posted_base_minor).toBe(20);
+    expect(projected?.posted[0]?.base_minor).toBe(20);
+    expect(projected?.components[0]?.base_minor).toBe(-15);
+    expect(projected?.components[1]?.base_minor).toBe(-5);
+
+    expect(orderSearchState(projected!, [], 'crafter supplies')).toEqual({ visible: true, expand: false });
+    expect(orderSearchState(projected!, [], 'karaburma')).toEqual({ visible: true, expand: false });
+
+    const [multiMissingRate] = projectOrders(
+      [order({ id: 2, provider_order_id: 'multi-1' })],
+      [
+        pfrComponent({ id: 1, order_id: 2, pfr_canonical: 'AAAAAAAA-BBBBBBBB-1' }),
+        pfrComponent({ id: 2, order_id: 2, pfr_canonical: 'CCCCCCCC-DDDDDDDD-2' }),
+      ],
+      [
+        { id: 10, kind: 'expense', amount_minor: -1000, currency: 'RSD', fiscal_receipt_id: 'AAAAAAAA-BBBBBBBB-1' },
+        { id: 11, kind: 'expense', amount_minor: -500, currency: 'JPY', fiscal_receipt_id: 'CCCCCCCC-DDDDDDDD-2' },
+      ],
+      EPOCH,
+      [],
+      {
+        ratesE9,
+        baseCurrency: 'USD',
+        fxAnchorCurrency: TEST_CURRENCY_CATALOG.fxAnchorCode,
+        currencyCatalog: TEST_CURRENCY_CATALOG,
+      },
+    );
+    expect(multiMissingRate?.status).toBe('multi_currency');
+    expect(multiMissingRate?.missing_rates).toEqual(['JPY']);
+    expect(multiMissingRate?.posted_base_minor).toBeNull();
   });
 });

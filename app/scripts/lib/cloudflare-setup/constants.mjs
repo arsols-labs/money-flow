@@ -14,7 +14,10 @@ export const DEFAULT_WORKER_NAME = 'money-flow';
 export const LOCAL_CONFIG_NAME = 'wrangler.local.jsonc';
 export const STATE_FILE_NAME = '.setup-state.json';
 export const TEMPLATE_CONFIG_NAME = 'wrangler.template.jsonc';
-export const MIN_NODE_MAJOR = 20;
+export const MIN_NODE_MAJOR = 22;
+export const MIN_NODE_MINOR = 13;
+export const MIN_NODE_VERSION = `${MIN_NODE_MAJOR}.${MIN_NODE_MINOR}.0`;
+export const MIN_NODE_LABEL = `${MIN_NODE_MAJOR}.${MIN_NODE_MINOR}+`;
 
 export const HOSTNAME_MODES = /** @type {const} */ (['workers-dev', 'custom']);
 

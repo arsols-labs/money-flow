@@ -1,9 +1,10 @@
 import { env } from 'cloudflare:test';
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import app from '../src/worker/index';
 import mcpApp from '../src/worker/mcp-server';
 import { createSessionCookie } from '../src/worker/auth';
 import type { Env } from '../src/worker/types';
+import { assertReceiptMembershipInvariants } from './receipt-membership-invariant';
 import { seedAllTestRules } from './seed-test-rules';
 
 const typedEnv = env as unknown as Env;
@@ -35,6 +36,10 @@ beforeEach(async () => {
   ).bind(clientId).run();
 });
 
+afterEach(async () => {
+  await assertReceiptMembershipInvariants(env.DB);
+});
+
 async function api(method: string, path: string, body?: unknown): Promise<Response> {
   return app.request(path, {
     method,
@@ -59,10 +64,16 @@ async function call(name: string, args: Record<string, unknown>, id: number) {
   return response.json() as Promise<any>;
 }
 
+import { NO_AUTO_CONFIRM_WRITE_TOOLS } from '../src/shared/mcp-write-policy';
+
 async function confirm(name: string, args: Record<string, unknown>, key: string, id: number) {
-  const pending = await call(name, { ...args, idempotency_key: key }, id);
+  const step1Args = NO_AUTO_CONFIRM_WRITE_TOOLS.has(name)
+    ? { ...args, idempotency_key: key }
+    : { ...args, idempotency_key: key, auto_confirm: false };
+  const pending = await call(name, step1Args, id);
   expect(pending.result?.structuredContent?.resultType, JSON.stringify(pending)).toBe('input_required');
   expect(pending.result.structuredContent.written).toBe(false);
+  expect(JSON.parse(pending.result.content[0].text).requestState).toBe(pending.result.structuredContent.requestState);
   const complete = await call(name, {
     ...args,
     idempotency_key: key,
@@ -182,18 +193,19 @@ describe('MCP receipt groups', () => {
     const balanceBefore = await env.DB.prepare(
       'SELECT balance_minor FROM accounts WHERE id = ?',
     ).bind(accountId.id).first<{ balance_minor: number }>();
-    const refused = await call('receipt_group_rename', {
+    const autoRenamed = await call('receipt_group_rename', {
       group_id: groupId,
-      name: 'Should not save',
+      name: 'Auto renamed synth',
       idempotency_key: 'idem-receipt-group-rename-auto',
       auto_confirm: true,
     }, 320);
-    expect(refused.result.isError).toBe(true);
-    expect(String(refused.result.structuredContent.error)).toMatch(/auto_confirm is not accepted/);
-    const unchanged = await env.DB.prepare(
+    expect(autoRenamed.result.isError).toBeFalsy();
+    expect(autoRenamed.result.structuredContent.written).toBe(true);
+    expect(autoRenamed.result.structuredContent.group.place).toBe('Auto renamed synth');
+    const savedAuto = await env.DB.prepare(
       'SELECT display_name FROM purchase_orders WHERE id = ?',
     ).bind(groupId).first<{ display_name: string | null }>();
-    expect(unchanged?.display_name).toBe('Synth group');
+    expect(savedAuto?.display_name).toBe('Auto renamed synth');
 
     const renamed = await confirm('receipt_group_rename', {
       group_id: groupId,
@@ -227,7 +239,10 @@ describe('MCP receipt groups', () => {
 });
 
 async function confirmToResult(name: string, args: Record<string, unknown>, key: string, id: number) {
-  const pending = await call(name, { ...args, idempotency_key: key }, id);
+  const step1Args = NO_AUTO_CONFIRM_WRITE_TOOLS.has(name)
+    ? { ...args, idempotency_key: key }
+    : { ...args, idempotency_key: key, auto_confirm: false };
+  const pending = await call(name, step1Args, id);
   expect(pending.result?.structuredContent?.resultType, JSON.stringify(pending)).toBe('input_required');
   return call(name, {
     ...args,

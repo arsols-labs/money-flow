@@ -1,6 +1,7 @@
 import { env } from 'cloudflare:test';
 import { beforeEach, describe, expect, it } from 'vitest';
 import mcpApp from '../src/worker/mcp-server';
+import { NO_AUTO_CONFIRM_WRITE_TOOLS } from '../src/shared/mcp-write-policy';
 import type { Env } from '../src/worker/types';
 
 const typedEnv = env as unknown as Env;
@@ -20,8 +21,10 @@ async function call(name: string, args: Record<string, unknown>, scopes: string[
 }
 
 async function confirmed(name: string, args: Record<string, unknown>) {
-  const first = await call(name, args);
+  const step1Args = NO_AUTO_CONFIRM_WRITE_TOOLS.has(name) ? args : { ...args, auto_confirm: false };
+  const first = await call(name, step1Args);
   expect(first.result.structuredContent.resultType).toBe('input_required');
+  expect(JSON.parse(first.result.content[0].text).requestState).toBe(first.result.structuredContent.requestState);
   return call(name, { ...args, requestState: first.result.structuredContent.requestState });
 }
 
@@ -122,8 +125,10 @@ describe.each(cases)('MCP write tool $tool', ({ tool, args, alt, unchanged, chec
   it('writes nothing first, writes once on confirm, replays, rejects a key conflict and audits the client id', async () => {
     const t = await makeTransfer();
     const a = { ...args(t), idempotency_key: `ok-${tool}` };
-    const first = await call(tool, a);
+    const step1Args = NO_AUTO_CONFIRM_WRITE_TOOLS.has(tool) ? a : { ...a, auto_confirm: false };
+    const first = await call(tool, step1Args);
     expect(first.result.structuredContent.resultType).toBe('input_required');
+    expect(JSON.parse(first.result.content[0].text).requestState).toBe(first.result.structuredContent.requestState);
     expect(first.result.structuredContent.description).toMatch(ASCII_ONLY);
     await unchanged(t);
 

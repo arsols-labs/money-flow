@@ -86,3 +86,8 @@ Send only actionable questions, incident alerts, and the requested completion
 summary through the runtime's verified delivery policy. Deduplicate by event
 ID, report delivery failure separately from the receipt outcome, and use only
 the declared fallback. Do not send receipt payloads or credentials.
+
+When a run books or links provider orders or manual receipt groups, verify
+`purchase_order_get` and `receipts_integrity_report` (`ok: true`, reviewing any
+`hygiene_warnings` or `orphan_adjustment_candidates`) before reporting
+completion.

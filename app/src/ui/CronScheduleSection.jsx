@@ -4,6 +4,7 @@ import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, Clock } from 'lucide-react';
 import { api } from './api';
+import { useRouter } from './router';
 import {
   CRON_DEFAULT_HOUR,
   CRON_DEFAULT_TIMEZONE,
@@ -72,21 +73,14 @@ export default function CronScheduleSection({
     setTzError(null);
   }, [initialTimezone, initialFxHour, initialRecurringHour]);
 
+  const { hash } = useRouter();
+
   useEffect(() => {
-    const scrollIfTarget = () => {
-      if (typeof window === 'undefined') return;
-      if (window.location.hash === '#/data/schedule') {
-        const el = document.getElementById('schedule');
-        if (el?.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }
-    };
-    scrollIfTarget();
-    if (typeof window !== 'undefined') {
-      window.addEventListener('hashchange', scrollIfTarget);
-      return () => window.removeEventListener('hashchange', scrollIfTarget);
+    if (hash === '#/data/schedule') {
+      const el = document.getElementById('schedule');
+      if (el?.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
-    return undefined;
-  }, []);
+  }, [hash]);
 
   const timezoneList = useMemo(() => listSupportedCronTimezones(), []);
   const browserTimezone = useMemo(() => detectBrowserTimezone(), []);

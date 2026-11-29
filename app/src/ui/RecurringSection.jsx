@@ -6,7 +6,8 @@ import React, { useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pause, Play, Plus, Trash2, ChevronDown, ChevronRight, Check, SkipForward } from 'lucide-react';
 import { api } from './api';
-import { SectionSkeleton, DataSection, InfoToggletip, useLoadWhenExpanded } from './components';
+import { confirmAction } from './confirmDialog';
+import { SectionSkeleton, DataSection, InfoToggletip, BoundedList, useLoadWhenExpanded } from './components';
 import { useRefreshNonce } from './RefreshContext';
 import { formatMinor, minorToInputString, parseAmountToMinor } from './money';
 import { describeRecurrence, describeDueDate, FREQUENCY_OPTIONS, formatDayMonth, intervalUnitLabel, todayDateString } from './recurrence';
@@ -726,7 +727,7 @@ export default function RecurringSection({
   }));
 
   const handleDelete = (item) => {
-    if (!window.confirm(t('data.recurring.deleteConfirm', { title: item.title }))) return;
+    if (!confirmAction(t('data.recurring.deleteConfirm', { title: item.title }))) return;
     return runAction(() => serialize(async () => {
       await api.deleteRecurringItem(item.id);
       await refresh();
@@ -818,9 +819,19 @@ export default function RecurringSection({
           )}
 
           {activeView.length > 0 && (
-            <ul className="data-list">
-              {activeView.map((item) => <RecurringRow key={item.id} {...rowProps(item)} />)}
-            </ul>
+            <BoundedList
+              items={activeView}
+              previewCount={15}
+              batchSize={15}
+              mode="inline"
+              collapseMode="toLimit"
+              resetKey={search}
+              renderList={(visibleActive) => (
+                <ul className="data-list">
+                  {visibleActive.map((item) => <RecurringRow key={item.id} {...rowProps(item)} />)}
+                </ul>
+              )}
+            />
           )}
 
           {paused.length > 0 && (

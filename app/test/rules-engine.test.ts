@@ -71,8 +71,11 @@ async function mcpCall(name: string, args: Record<string, unknown>) {
   return res.json() as Promise<{ result: { isError?: boolean; structuredContent: Record<string, any> } }>;
 }
 
+import { NO_AUTO_CONFIRM_WRITE_TOOLS } from '../src/shared/mcp-write-policy';
+
 async function mcpConfirm(name: string, args: Record<string, unknown>) {
-  const pending = await mcpCall(name, args);
+  const step1Args = NO_AUTO_CONFIRM_WRITE_TOOLS.has(name) ? args : { ...args, auto_confirm: false };
+  const pending = await mcpCall(name, step1Args);
   expect(pending.result.isError, JSON.stringify(pending.result)).toBeFalsy();
   expect(pending.result.structuredContent.resultType).toBe('input_required');
   expect(pending.result.structuredContent.written).toBe(false);

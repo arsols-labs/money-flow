@@ -312,6 +312,7 @@ export function CollapsibleSection({
   defaultOpen = false,
   open: controlledOpen = undefined,
   onToggle = undefined,
+  className = '',
   children,
 }) {
   const [internalOpen, setInternalOpen] = useState(defaultOpen);
@@ -325,9 +326,10 @@ export function CollapsibleSection({
   };
 
   const currentActions = open ? actions : collapsedActions;
+  const sectionClass = ['card', open ? '' : 'card--collapsed', className].filter(Boolean).join(' ');
 
   return (
-    <section className="card">
+    <section className={sectionClass}>
       <div className="card-head">
         <h2 className="collapsible-heading">
           <button className="collapsible-head" onClick={handleToggle} aria-expanded={open}>
@@ -352,10 +354,11 @@ export function CollapsibleSection({
 // "Categories", "Stores", and "Subcategories" are comparable only within themselves, and
 // the share of the largest row is exactly what the color means here. `scale='signed'`
 // is for lists where both signs occur: there the color carries the sign, not the size.
-export function BarRows({ items, fmt, onClickRow, activeSet, limit, scale = 'spend' }) {
+export function BarRows({ items, fmt, onClickRow, activeSet, limit, scale = 'spend', fullItems = undefined, renderRowAction = null }) {
   const { t } = useTranslation();
   const shown = limit && limit > 0 ? items.slice(0, limit) : items;
-  const max = Math.max(...shown.map((i) => Math.abs(i.value_minor ?? i.value ?? 0)), 1);
+  const scaleSource = Array.isArray(fullItems) && fullItems.length > 0 ? fullItems : items;
+  const max = Math.max(...scaleSource.map((i) => Math.abs(i.value_minor ?? i.value ?? 0)), 1);
   if (!shown.length) return <div className="empty-state">{t('components.barRowsEmpty')}</div>;
   return (
     <div className="category-bars">
@@ -375,9 +378,10 @@ export function BarRows({ items, fmt, onClickRow, activeSet, limit, scale = 'spe
             </div>
           </>
         );
-        return onClickRow ? (
+        const actionEl = typeof renderRowAction === 'function' ? renderRowAction(it) : null;
+        const mainEl = onClickRow ? (
           <button
-            key={it.label}
+            key={actionEl ? undefined : it.label}
             type="button"
             className={`category-row bar-btn ${active ? 'bar-btn--active' : ''}`}
             onClick={() => onClickRow(it.label)}
@@ -385,9 +389,129 @@ export function BarRows({ items, fmt, onClickRow, activeSet, limit, scale = 'spe
             {Row}
           </button>
         ) : (
-          <div key={it.label} className="category-row">{Row}</div>
+          <div key={actionEl ? undefined : it.label} className="category-row">{Row}</div>
         );
+        if (actionEl) {
+          return (
+            <div key={it.label} className="category-row-wrap">
+              {mainEl}
+              {actionEl}
+            </div>
+          );
+        }
+        return mainEl;
       })}
+    </div>
+  );
+}
+
+export function BoundedList({
+  items = [],
+  previewCount = 8,
+  renderList,
+  mode = 'scroll',
+  batchSize = previewCount,
+  resetKey = '',
+  regionLabel = '',
+  forceExpanded = false,
+  forceScrollable = false,
+  collapseMode = 'collapse',
+  footerExtra = null,
+  empty = null,
+}) {
+  const { t } = useTranslation();
+  const bodyId = useId();
+  const bodyRef = useRef(null);
+  const [expanded, setExpanded] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(previewCount);
+
+  useEffect(() => {
+    setExpanded(false);
+    setVisibleCount(previewCount);
+    if (bodyRef.current) bodyRef.current.scrollTop = 0;
+  }, [resetKey, previewCount]);
+
+  if (!items || items.length === 0) {
+    return (
+      <>
+        {empty !== null ? empty : renderList([])}
+        {footerExtra ? <div className="bounded-list-footer">{footerExtra}</div> : null}
+      </>
+    );
+  }
+
+  const isScrollMode = mode === 'scroll';
+  const showAll = expanded || forceExpanded;
+  const isScrollable = isScrollMode && (showAll || forceScrollable);
+  const visibleItems = isScrollMode
+    ? (showAll ? items : items.slice(0, previewCount))
+    : items.slice(0, visibleCount);
+  const hiddenCount = Math.max(0, items.length - visibleItems.length);
+  const canShowMore = isScrollMode ? (!showAll && hiddenCount > 0) : hiddenCount > 0;
+  const canCollapse = isScrollMode
+    ? (expanded && !forceExpanded && items.length > previewCount)
+    : (visibleCount > previewCount && items.length > previewCount);
+
+  const handleShowMore = () => {
+    if (isScrollMode) {
+      setExpanded(true);
+    } else {
+      setVisibleCount((cur) => cur + Math.max(1, batchSize));
+    }
+  };
+
+  const handleCollapse = () => {
+    if (isScrollMode) {
+      setExpanded(false);
+      if (bodyRef.current) bodyRef.current.scrollTop = 0;
+    } else {
+      setVisibleCount(previewCount);
+    }
+  };
+
+  const collapseLabel = collapseMode === 'toLimit'
+    ? t('common.collapseTo', { limit: previewCount })
+    : t('common.collapse');
+
+  return (
+    <div className="bounded-list">
+      <div
+        ref={bodyRef}
+        id={bodyId}
+        className={`bounded-list-body${isScrollable ? ' bounded-list-body--scrollable' : ''}`}
+        role={isScrollable ? 'region' : undefined}
+        tabIndex={isScrollable ? 0 : undefined}
+        aria-label={isScrollable && regionLabel ? regionLabel : undefined}
+      >
+        {renderList(visibleItems)}
+      </div>
+      {(canShowMore || canCollapse || footerExtra) && (
+        <div className="bounded-list-footer">
+          {canShowMore && (
+            <button
+              type="button"
+              className="link-btn"
+              aria-expanded={false}
+              aria-controls={bodyId}
+              onClick={handleShowMore}
+            >
+              {t('common.showMore', { count: hiddenCount })}
+            </button>
+          )}
+          {canCollapse && (
+            <button
+              type="button"
+              className="link-btn"
+              aria-expanded={true}
+              aria-controls={bodyId}
+              onClick={handleCollapse}
+            >
+              {collapseLabel}
+            </button>
+          )}
+          {footerExtra}
+        </div>
+      )}
     </div>
   );
 }
