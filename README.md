@@ -16,7 +16,8 @@ Stop typing expenses by hand. In the AI chat you already use:
 
 - Scan a receipt → extract, validate, book through MCP
 - Import a bank statement (CSV, Excel, OFX, or a text-layer PDF) in the app, or through MCP from any agent
-- Group several receipts into one order
+- Group several receipts into one order (provider orders and manual receipt groups) and verify membership integrity (`receipts_integrity_report`)
+- Work inside interactive **MCP Apps** right inside compatible AI chat hosts (`money_flow_open` for embedded Pulse, Analytics, Data read/write & statement import, plus `ui://money-flow/write-confirm` for interactive destructive-action confirmation — with strict CSP and PWA-only external links for Access & Backup)
 - “When do I run out?” → forward cash runway from live structured data
 - “What’s on the accounts?” → multicurrency / multi-asset summary
 - Update FX / add a transfer — or enable automatic daily FX refresh via Worker Cron (configurable local hour and IANA timezone)
@@ -27,7 +28,7 @@ Three starter skills ship today (**FX updater**, **receipt processor**, **bank s
 
 ## Quick start (self-host on your Cloudflare account)
 
-Node.js **20+** is required ([nodejs.org](https://nodejs.org/)).
+Node.js **22.13+** is required ([nodejs.org](https://nodejs.org/)).
 
 ```bash
 git clone https://github.com/arsols-labs/money-flow.git

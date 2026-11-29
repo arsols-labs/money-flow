@@ -35,7 +35,7 @@ function normalize(code) {
 export function currencySymbol(code) {
   const c = normalize(code);
   if (!/^[A-Z]{3}$/.test(c)) return GENERIC_CURRENCY_SIGN;
-  let symbol = '';
+  let symbol;
   try {
     const parts = new Intl.NumberFormat('en', {
       style: 'currency', currency: c, currencyDisplay: 'narrowSymbol',

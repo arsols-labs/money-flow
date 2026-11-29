@@ -10,10 +10,13 @@ import {
   parseComponentPatch,
   parseComponentWrite,
   parseOrderPatch,
+  parseOrderReceiptPatch,
   parseOrderWrite,
   patchOrder,
   unlinkComponent,
+  unlinkOrderReceipt,
   updateComponent,
+  updateOrderReceipt,
   upsertOrder,
 } from './purchase-orders';
 
@@ -141,10 +144,12 @@ purchaseOrdersApi.patch('/:id/components/:cid', async (c) => {
     const componentId = idParam(c.req.param('cid'), 'component_id');
     const current = await getProjectedOrder(c.env.DB, id);
     const component = current.components.find((item) => item.id === componentId);
-    if (!component) return fail(c, 'COMPONENT_NOT_FOUND', 404);
+    if (!component || (component.target_kind !== 'pfr' && component.target_kind !== 'expected')) {
+      return fail(c, 'COMPONENT_NOT_FOUND', 404);
+    }
     const body = await c.req.json().catch(() => null);
     const patch = parseComponentPatch(body, {
-      id: component.id,
+      id: componentId,
       component_type: component.component_type,
       target_kind: component.target_kind,
       pfr_canonical: component.pfr_canonical,
@@ -153,6 +158,46 @@ purchaseOrdersApi.patch('/:id/components/:cid', async (c) => {
       label: component.label,
     });
     const result = await updateComponent(c.env.DB, id, componentId, patch);
+    return c.json(result);
+  } catch (error) {
+    if (error instanceof ValidationError) return failCaught(c, error);
+    throw error;
+  }
+});
+
+function extractOrderReceiptKey(id: number, path: string): string {
+  const marker = `/purchase-orders/${id}/receipts/`;
+  const at = path.indexOf(marker);
+  if (at < 0) throw new ValidationError('ORDER_FIELD_INVALID', { field: 'receipt_key' });
+  let receiptKey: string;
+  try {
+    receiptKey = decodeURIComponent(path.slice(at + marker.length));
+  } catch {
+    throw new ValidationError('ORDER_FIELD_INVALID', { field: 'receipt_key' });
+  }
+  if (!receiptKey) throw new ValidationError('ORDER_FIELD_INVALID', { field: 'receipt_key' });
+  return receiptKey;
+}
+
+purchaseOrdersApi.patch('/:id/receipts/*', async (c) => {
+  try {
+    const id = idParam(c.req.param('id'), 'id');
+    const receiptKey = extractOrderReceiptKey(id, c.req.path);
+    const body = await c.req.json().catch(() => null);
+    const patch = parseOrderReceiptPatch(body);
+    const result = await updateOrderReceipt(c.env.DB, id, receiptKey, patch);
+    return c.json(result);
+  } catch (error) {
+    if (error instanceof ValidationError) return failCaught(c, error);
+    throw error;
+  }
+});
+
+purchaseOrdersApi.delete('/:id/receipts/*', async (c) => {
+  try {
+    const id = idParam(c.req.param('id'), 'id');
+    const receiptKey = extractOrderReceiptKey(id, c.req.path);
+    const result = await unlinkOrderReceipt(c.env.DB, id, receiptKey);
     return c.json(result);
   } catch (error) {
     if (error instanceof ValidationError) return failCaught(c, error);

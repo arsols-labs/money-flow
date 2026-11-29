@@ -15,8 +15,10 @@ import {
 } from '../shared/currency';
 import { buildAnalytics, normalizeAnalyticsFilters, type OperationWithAccount, type RecurringRuleRow } from './analytics';
 import { SAFE_MINOR_MAX, SAFE_MINOR_MIN, minorBigIntToNumber } from '../shared/money';
-import { parseHttpUrl, RECEIPT_URL_MAX_LENGTH } from '../shared/http-url';
-import { FISCAL_RECEIPT_ID_MAX_LENGTH } from '../shared/fiscal-receipts';
+import { normalizeReceiptUrl } from '../shared/http-url';
+import { FISCAL_RECEIPT_ID_MAX_LENGTH, canonicalizePfr } from '../shared/fiscal-receipts';
+import { operationMembershipKey, pfrMembershipKey } from '../shared/receipt-groups';
+import { abortIfIntegrity } from './receipt-groups';
 import {
   type AliasJson,
   listAliases,
@@ -75,9 +77,12 @@ import {
 } from './recurring-auto-skip';
 import {
   loadAnalyticalSkipOnlyRecurringIds,
+  loadBookingGuardRules,
   loadCurrencyCatalog,
   loadMerchantAliases,
 } from './rules-store';
+import { analyzeOperationReceiptHygiene } from '../shared/receipt-hygiene';
+import { buildReceiptsIntegrityReport, normalizeIntegrityLimit } from './receipt-integrity';
 
 export { CURRENCY_TABLES };
 
@@ -192,14 +197,15 @@ function normalizeOptionalText(input: unknown, field: string): string | null {
   return trimmed.length === 0 ? null : trimmed;
 }
 
-/** Optional fiscal/verification URL: empty → null; only http(s). */
+/** Optional fiscal/verification or source document link: empty → null; http(s) or gmail:/gdrive: shorthand. */
 function normalizeOptionalHttpUrl(input: unknown, field: string): string | null {
   const text = normalizeOptionalText(input, field);
   if (text === null) return null;
-  if (text.length > RECEIPT_URL_MAX_LENGTH || parseHttpUrl(text) === null) {
+  const normalized = normalizeReceiptUrl(text);
+  if (normalized === null) {
     throw new ValidationError('INVALID_RECEIPT_URL');
   }
-  return text;
+  return normalized;
 }
 
 /** Optional TaxCore/PURS PFR (or equivalent). Empty → null; no fake id. */
@@ -2869,6 +2875,16 @@ function toOperationJson(row: OperationRowWithCurrency, fulfillment?: OperationF
 // Currency is taken with a `JOIN` on every read — an operation has no currency column of its own.
 // INNER JOIN, not LEFT: `account_id NOT NULL` plus an FK with no ON DELETE mean
 // that an operation without an account does not exist, and substituting null would be a lie.
+async function computeOperationHygieneWarnings(
+  db: D1Database,
+  row: Pick<OperationRow, 'kind' | 'item' | 'comment' | 'receipt_url' | 'fiscal_receipt_id'>,
+) {
+  if (row.kind === 'transfer_out' || row.kind === 'transfer_in') return [];
+  if (Boolean(row.fiscal_receipt_id) && Boolean(row.receipt_url)) return [];
+  const { fiscalFormats } = await loadBookingGuardRules(db);
+  return analyzeOperationReceiptHygiene(row, fiscalFormats ?? []);
+}
+
 const OPERATION_SELECT = `
   SELECT o.*, a.currency AS currency
   FROM operations o
@@ -2961,17 +2977,266 @@ function balanceDeltaStatement(db: D1Database, accountId: number, deltaMinor: nu
   ).bind(deltaMinor, accountId, deltaMinor, SAFE_MINOR_MIN, SAFE_MINOR_MAX);
 }
 
+const OPERATIONS_LIMIT_MAX = 500;
+const OPERATIONS_OFFSET_MAX = 1_000_000;
+const OPERATIONS_SEARCH_MAX_LEN = 200;
+
+type OperationsQueryOptions = {
+  limit: number | null;
+  offset: number;
+  q: string;
+  hasReceipt: boolean;
+};
+
+function parseOperationsQuery(c: { req: { query: (name: string) => string | undefined } }): OperationsQueryOptions {
+  const limitRaw = c.req.query('limit');
+  const offsetRaw = c.req.query('offset');
+  const qRaw = c.req.query('q');
+  const hasReceiptRaw = c.req.query('has_receipt');
+
+  let limit: number | null = null;
+  if (limitRaw !== undefined && limitRaw !== '') {
+    if (!/^[1-9]\d*$/.test(limitRaw)) {
+      throw new ValidationError('INVALID_RANGE', { field: 'limit', min: 1, max: OPERATIONS_LIMIT_MAX });
+    }
+    const parsed = Number(limitRaw);
+    if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > OPERATIONS_LIMIT_MAX) {
+      throw new ValidationError('INVALID_RANGE', { field: 'limit', min: 1, max: OPERATIONS_LIMIT_MAX });
+    }
+    limit = parsed;
+  }
+
+  let offset = 0;
+  if (offsetRaw !== undefined && offsetRaw !== '') {
+    if (!/^\d+$/.test(offsetRaw)) {
+      throw new ValidationError('INVALID_RANGE', { field: 'offset', min: 0, max: OPERATIONS_OFFSET_MAX });
+    }
+    const parsed = Number(offsetRaw);
+    if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > OPERATIONS_OFFSET_MAX) {
+      throw new ValidationError('INVALID_RANGE', { field: 'offset', min: 0, max: OPERATIONS_OFFSET_MAX });
+    }
+    if (limit === null) {
+      throw new ValidationError('INVALID_RANGE', { field: 'limit', min: 1, max: OPERATIONS_LIMIT_MAX });
+    }
+    offset = parsed;
+  }
+
+  let hasReceipt = false;
+  if (hasReceiptRaw === '1' || hasReceiptRaw === 'true') {
+    hasReceipt = true;
+  } else if (
+    hasReceiptRaw !== undefined
+    && hasReceiptRaw !== ''
+    && hasReceiptRaw !== '0'
+    && hasReceiptRaw !== 'false'
+  ) {
+    throw new ValidationError('VALIDATION_FAILED', { field: 'has_receipt' });
+  }
+
+  const q = typeof qRaw === 'string' ? qRaw.trim() : '';
+  if (q.length > OPERATIONS_SEARCH_MAX_LEN) {
+    throw new ValidationError('FILTER_TOO_LARGE', { field: 'q' });
+  }
+
+  return { limit, offset, q, hasReceipt };
+}
+
+function operationEntryKey(row: { id: number; transfer_id: number | null }): string {
+  return row.transfer_id !== null ? `t:${row.transfer_id}` : `o:${row.id}`;
+}
+
+type OperationRowWithSearch = OperationRowWithCurrency & { account_name?: string };
+
+function operationMatchesUnicodeQuery(row: OperationRowWithSearch, qLower: string): boolean {
+  const fields = [
+    row.item,
+    row.store,
+    row.category,
+    row.subcategory,
+    row.comment,
+    row.receipt_url,
+    row.fiscal_receipt_id,
+    row.account_name,
+  ];
+  for (const field of fields) {
+    if (typeof field === 'string' && field.toLowerCase().includes(qLower)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 apiV2.get('/operations', async (c) => {
-  // Newest first — the reverse of planned items, for the same reason theirs
-  // runs the other way: planned items look ahead, and an operation has already happened.
-  // id, the second key, is descending too: the one entered later stands higher.
-  const [operations, links] = await Promise.all([
-    c.env.DB.prepare(`${OPERATION_SELECT} ORDER BY o.date DESC, o.id DESC`).all<OperationRowWithCurrency>(),
-    c.env.DB.prepare('SELECT * FROM operation_fulfillment_links').all<OperationFulfillmentLinkRow>(),
+  let query: OperationsQueryOptions;
+  try {
+    query = parseOperationsQuery(c);
+  } catch (error) {
+    return failCaught(c, error);
+  }
+
+  const { limit, offset, q, hasReceipt } = query;
+  const hasFiltersOrPagination = limit !== null || hasReceipt || q.length > 0;
+
+  // Backwards-compatible fast path when no filters or pagination parameters are given.
+  if (!hasFiltersOrPagination) {
+    // Newest first — the reverse of planned items, for the same reason theirs
+    // runs the other way: planned items look ahead, and an operation has already happened.
+    // id, the second key, is descending too: the one entered later stands higher.
+    const [operations, links] = await Promise.all([
+      c.env.DB.prepare(`${OPERATION_SELECT} ORDER BY o.date DESC, o.id DESC`).all<OperationRowWithCurrency>(),
+      c.env.DB.prepare('SELECT * FROM operation_fulfillment_links').all<OperationFulfillmentLinkRow>(),
+    ]);
+    const byOperation = new Map(links.results.map((link) => [link.operation_id, link]));
+    return c.json({
+      operations: operations.results.map((row) => toOperationJson(row, byOperation.get(row.id))),
+    });
+  }
+
+  const receiptCondition =
+    "o.kind NOT IN ('transfer_out', 'transfer_in') AND ((o.fiscal_receipt_id IS NOT NULL AND TRIM(o.fiscal_receipt_id) != '') OR (o.receipt_url IS NOT NULL AND TRIM(o.receipt_url) != '') OR (o.receipt_identity_token IS NOT NULL AND EXISTS (SELECT 1 FROM receipt_membership m WHERE m.receipt_key = 'op:' || o.receipt_identity_token)))";
+  const baseWhereSql = hasReceipt ? `WHERE ${receiptCondition}` : '';
+
+  // SQLite LIKE only case-folds ASCII A-Z; use JS Unicode lowercasing when q contains non-ASCII.
+  const qIsUnicode = q.length > 0 && /[^\x00-\x7F]/.test(q);
+  if (qIsUnicode) {
+    const [operations, links] = await Promise.all([
+      c.env.DB
+        .prepare(`SELECT o.*, a.currency AS currency, a.name AS account_name FROM operations o JOIN accounts a ON a.id = o.account_id ${baseWhereSql} ORDER BY o.date DESC, o.id DESC`)
+        .all<OperationRowWithSearch>(),
+      c.env.DB.prepare('SELECT * FROM operation_fulfillment_links').all<OperationFulfillmentLinkRow>(),
+    ]);
+    const byOperation = new Map(links.results.map((link) => [link.operation_id, link]));
+    const qLower = q.toLowerCase();
+    const matchedKeys = new Set<string>();
+    const orderedKeys: string[] = [];
+    const seenOrdered = new Set<string>();
+    for (const row of operations.results) {
+      const key = operationEntryKey(row);
+      if (!seenOrdered.has(key)) {
+        seenOrdered.add(key);
+        orderedKeys.push(key);
+      }
+      if (operationMatchesUnicodeQuery(row, qLower)) {
+        matchedKeys.add(key);
+      }
+    }
+    const matchingOrderedKeys = orderedKeys.filter((key) => matchedKeys.has(key));
+    const total = matchingOrderedKeys.length;
+    if (limit === null) {
+      const filteredRows = operations.results.filter((row) => matchedKeys.has(operationEntryKey(row)));
+      return c.json({
+        operations: filteredRows.map((row) => toOperationJson(row, byOperation.get(row.id))),
+      });
+    }
+    const pageKeys = new Set(matchingOrderedKeys.slice(offset, offset + limit));
+    const pageRows = operations.results.filter((row) => pageKeys.has(operationEntryKey(row)));
+    return c.json({
+      operations: pageRows.map((row) => toOperationJson(row, byOperation.get(row.id))),
+      total,
+      has_more: offset + pageKeys.size < total,
+    });
+  }
+
+  const conditions: string[] = [];
+  const params: (string | number)[] = [];
+  if (hasReceipt) conditions.push(receiptCondition);
+  if (q.length > 0) {
+    const escaped = q.replace(/[\\%_]/g, '\\$&');
+    const pattern = `%${escaped}%`;
+    conditions.push(
+      `(
+        LOWER(COALESCE(o.item, '')) LIKE LOWER(?) ESCAPE '\\'
+        OR LOWER(COALESCE(o.store, '')) LIKE LOWER(?) ESCAPE '\\'
+        OR LOWER(COALESCE(o.category, '')) LIKE LOWER(?) ESCAPE '\\'
+        OR LOWER(COALESCE(o.subcategory, '')) LIKE LOWER(?) ESCAPE '\\'
+        OR LOWER(COALESCE(o.comment, '')) LIKE LOWER(?) ESCAPE '\\'
+        OR LOWER(COALESCE(o.receipt_url, '')) LIKE LOWER(?) ESCAPE '\\'
+        OR LOWER(COALESCE(o.fiscal_receipt_id, '')) LIKE LOWER(?) ESCAPE '\\'
+        OR LOWER(COALESCE(a.name, '')) LIKE LOWER(?) ESCAPE '\\'
+      )`,
+    );
+    for (let i = 0; i < 8; i++) params.push(pattern);
+  }
+  const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  const entryKeyExpr = "COALESCE('t:' || o.transfer_id, 'o:' || o.id)";
+
+  if (limit === null) {
+    const [operations, links] = await Promise.all([
+      c.env.DB
+        .prepare(`${OPERATION_SELECT} ${whereSql} ORDER BY o.date DESC, o.id DESC`)
+        .bind(...params)
+        .all<OperationRowWithCurrency>(),
+      c.env.DB.prepare('SELECT * FROM operation_fulfillment_links').all<OperationFulfillmentLinkRow>(),
+    ]);
+    const byOperation = new Map(links.results.map((link) => [link.operation_id, link]));
+    if (q.length > 0) {
+      // If one leg of a transfer matched, also include its paired leg if any.
+      const matchedKeys = new Set(operations.results.map(operationEntryKey));
+      const transferIds = [...new Set(operations.results.map((r) => r.transfer_id).filter((id): id is number => id !== null))];
+      let mergedRows = operations.results;
+      if (transferIds.length > 0 && !hasReceipt) {
+        const allTransfers = await c.env.DB
+          .prepare(`${OPERATION_SELECT} WHERE o.transfer_id IS NOT NULL ORDER BY o.date DESC, o.id DESC`)
+          .all<OperationRowWithCurrency>();
+        const extra = allTransfers.results.filter((r) => matchedKeys.has(operationEntryKey(r)));
+        const byId = new Map<number, OperationRowWithCurrency>();
+        for (const r of operations.results) byId.set(r.id, r);
+        for (const r of extra) byId.set(r.id, r);
+        mergedRows = Array.from(byId.values()).sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
+      }
+      return c.json({
+        operations: mergedRows.map((row) => toOperationJson(row, byOperation.get(row.id))),
+      });
+    }
+    return c.json({
+      operations: operations.results.map((row) => toOperationJson(row, byOperation.get(row.id))),
+    });
+  }
+
+  const pageCte = `
+    WITH page_keys AS (
+      SELECT ${entryKeyExpr} AS entry_key
+      FROM operations o
+      JOIN accounts a ON a.id = o.account_id
+      ${whereSql}
+      GROUP BY entry_key
+      ORDER BY MAX(o.date) DESC, MAX(o.id) DESC
+      LIMIT ? OFFSET ?
+    )
+  `;
+  const outerFilterSql = baseWhereSql
+    ? `${baseWhereSql} AND ${entryKeyExpr} IN (SELECT entry_key FROM page_keys)`
+    : `WHERE ${entryKeyExpr} IN (SELECT entry_key FROM page_keys)`;
+
+  const [countRes, operations, links] = await Promise.all([
+    c.env.DB
+      .prepare(`SELECT COUNT(DISTINCT ${entryKeyExpr}) AS total FROM operations o JOIN accounts a ON a.id = o.account_id ${whereSql}`)
+      .bind(...params)
+      .first<{ total: number }>(),
+    c.env.DB
+      .prepare(`${pageCte} ${OPERATION_SELECT} ${outerFilterSql} ORDER BY o.date DESC, o.id DESC`)
+      .bind(...params, limit, offset)
+      .all<OperationRowWithCurrency>(),
+    c.env.DB
+      .prepare(
+        `${pageCte}
+         SELECT l.*
+         FROM operation_fulfillment_links l
+         JOIN operations o ON o.id = l.operation_id
+         JOIN accounts a ON a.id = o.account_id
+         ${outerFilterSql}`,
+      )
+      .bind(...params, limit, offset)
+      .all<OperationFulfillmentLinkRow>(),
   ]);
+
+  const total = Number(countRes?.total ?? 0);
   const byOperation = new Map(links.results.map((link) => [link.operation_id, link]));
+  const returnedKeys = new Set(operations.results.map(operationEntryKey));
   return c.json({
     operations: operations.results.map((row) => toOperationJson(row, byOperation.get(row.id))),
+    total,
+    has_more: offset + returnedKeys.size < total,
   });
 });
 
@@ -3027,14 +3292,15 @@ apiV2.post('/operations', async (c) => {
       }
     }
 
+    const receiptIdentityToken = crypto.randomUUID();
     statements = [
       balanceDeltaStatement(c.env.DB, accountId, amountMinor),
       c.env.DB.prepare(
-        `INSERT INTO operations (date, account_id, kind, store, item, category, subcategory, amount_minor, receipt_id, source, comment, receipt_url, fiscal_receipt_id)
-         SELECT ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?
+        `INSERT INTO operations (date, account_id, kind, store, item, category, subcategory, amount_minor, receipt_id, source, comment, receipt_url, fiscal_receipt_id, receipt_identity_token)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?
          WHERE changes() = 1
          RETURNING *`,
-      ).bind(date, accountId, kind, store, item, category, subcategory, amountMinor, source, comment, receiptUrl, fiscalReceiptId),
+      ).bind(date, accountId, kind, store, item, category, subcategory, amountMinor, source, comment, receiptUrl, fiscalReceiptId, receiptIdentityToken),
     ];
   } catch (e) {
     if (e instanceof ValidationError) return failCaught(c, e);
@@ -3048,7 +3314,15 @@ apiV2.post('/operations', async (c) => {
   if (!ledgerApplied(balanceRes) || !inserted?.results[0]) {
     return fail(c, ledgerApplied(balanceRes) ? 'BALANCE_OUT_OF_SAFE_RANGE' : 'LEDGER_EFFECT_MISSING', 400);
   }
-  return c.json({ operation: toOperationJson({ ...inserted.results[0]!, currency: accountCurrency }) }, 201);
+  const insertedRow = inserted.results[0]!;
+  const warnings = await computeOperationHygieneWarnings(c.env.DB, insertedRow);
+  return c.json(
+    {
+      operation: toOperationJson({ ...insertedRow, currency: accountCurrency }),
+      ...(warnings.length > 0 ? { warnings } : {}),
+    },
+    201,
+  );
 });
 
 // source and receipt_id are omitted from the list on purpose: an operation's origin
@@ -3230,13 +3504,170 @@ apiV2.patch('/operations/:id', async (c) => {
     : `UPDATE operations SET ${setClauses.join(', ')} WHERE id = ? AND changes() = 1 RETURNING *`;
   const updateBinds = changesProtected ? [...values, id] : values;
 
-  const [debitRes, updated, creditRes] = await c.env.DB.batch<OperationRow>([
-    liveDelta('-'),
-    c.env.DB.prepare(updateSql).bind(...updateBinds),
-    liveDelta('+', true),
-  ]);
+  const rekeyStatements: D1PreparedStatement[] = [];
+  if (current.receipt_identity_token && updates.has('fiscal_receipt_id')) {
+    const parsedNextPfr = canonicalizePfr(updates.get('fiscal_receipt_id'));
+    const nextPfr = parsedNextPfr.ok ? parsedNextPfr.value : null;
+    if (nextPfr !== null) {
+      const opKey = operationMembershipKey(current.receipt_identity_token);
+      const opMember = await c.env.DB.prepare(
+        `SELECT m.order_id, m.role, m.label, po.kind AS order_kind
+           FROM receipt_membership m
+           JOIN purchase_orders po ON po.id = m.order_id
+          WHERE m.receipt_key = ?`,
+      ).bind(opKey).first<{
+        order_id: number;
+        role: string | null;
+        label: string | null;
+        order_kind: string;
+      }>();
+      if (opMember) {
+        const nextPfrKey = pfrMembershipKey(nextPfr);
+        const [pfrMember, pfrComp] = await Promise.all([
+          c.env.DB.prepare('SELECT order_id FROM receipt_membership WHERE receipt_key = ?')
+            .bind(nextPfrKey).first<{ order_id: number }>(),
+          c.env.DB.prepare('SELECT order_id FROM purchase_order_components WHERE pfr_canonical = ?')
+            .bind(nextPfr).first<{ order_id: number }>(),
+        ]);
+        if (
+          (pfrMember && pfrMember.order_id !== opMember.order_id)
+          || (pfrComp && pfrComp.order_id !== opMember.order_id)
+        ) {
+          return fail(c, 'RECEIPT_ALREADY_GROUPED', 409);
+        }
+        const stamp = nowIso();
+        if (pfrMember && pfrMember.order_id === opMember.order_id) {
+          rekeyStatements.push(
+            c.env.DB.prepare('DELETE FROM receipt_membership WHERE receipt_key = ? AND order_id = ?')
+              .bind(opKey, opMember.order_id),
+            abortIfIntegrity(
+              c.env.DB,
+              'NOT EXISTS (SELECT 1 FROM receipt_membership WHERE receipt_key = ? AND order_id = ?)',
+              nextPfrKey,
+              opMember.order_id,
+            ),
+          );
+          if (opMember.order_kind === 'provider' && !pfrComp) {
+            rekeyStatements.push(
+              c.env.DB.prepare(
+                `INSERT INTO purchase_order_components (
+                   order_id, component_type, target_kind, pfr_canonical, ledger_epoch, label, created_at
+                 )
+                 SELECT ?, ?, 'pfr', ?, m.ledger_epoch, m.label, ?
+                   FROM receipt_membership m
+                  WHERE m.order_id = ? AND m.receipt_key = ?
+                    AND NOT EXISTS (SELECT 1 FROM purchase_order_components WHERE pfr_canonical = ?)`,
+              ).bind(
+                opMember.order_id,
+                opMember.role ?? 'other',
+                nextPfr,
+                stamp,
+                opMember.order_id,
+                nextPfrKey,
+                nextPfr,
+              ),
+            );
+          }
+          rekeyStatements.push(
+            c.env.DB.prepare('UPDATE purchase_orders SET revision = revision + 1, updated_at = ? WHERE id = ?')
+              .bind(stamp, opMember.order_id),
+          );
+        } else {
+          rekeyStatements.push(
+            abortIfIntegrity(
+              c.env.DB,
+              `EXISTS (SELECT 1 FROM receipt_membership WHERE receipt_key = ? AND order_id <> ?)
+                 OR EXISTS (SELECT 1 FROM purchase_order_components WHERE pfr_canonical = ? AND order_id <> ?)`,
+              nextPfrKey,
+              opMember.order_id,
+              nextPfr,
+              opMember.order_id,
+            ),
+            c.env.DB.prepare('UPDATE receipt_membership SET receipt_key = ? WHERE receipt_key = ? AND order_id = ?')
+              .bind(nextPfrKey, opKey, opMember.order_id),
+          );
+          if (opMember.order_kind === 'provider') {
+            rekeyStatements.push(
+              c.env.DB.prepare(
+                `INSERT INTO purchase_order_components (
+                   order_id, component_type, target_kind, pfr_canonical, ledger_epoch, label, created_at
+                 )
+                 SELECT ?, ?, 'pfr', ?, m.ledger_epoch, m.label, ?
+                   FROM receipt_membership m
+                  WHERE m.order_id = ? AND m.receipt_key = ?
+                    AND NOT EXISTS (SELECT 1 FROM purchase_order_components WHERE pfr_canonical = ?)`,
+              ).bind(
+                opMember.order_id,
+                opMember.role ?? 'other',
+                nextPfr,
+                stamp,
+                opMember.order_id,
+                nextPfrKey,
+                nextPfr,
+              ),
+            );
+          }
+          rekeyStatements.push(
+            c.env.DB.prepare('UPDATE purchase_orders SET revision = revision + 1, updated_at = ? WHERE id = ?')
+              .bind(stamp, opMember.order_id),
+            abortIfIntegrity(
+              c.env.DB,
+              'NOT EXISTS (SELECT 1 FROM receipt_membership WHERE order_id = ? AND receipt_key = ?)',
+              opMember.order_id,
+              nextPfrKey,
+            ),
+          );
+          if (opMember.order_kind === 'provider') {
+            rekeyStatements.push(
+              abortIfIntegrity(
+                c.env.DB,
+                'NOT EXISTS (SELECT 1 FROM purchase_order_components WHERE order_id = ? AND pfr_canonical = ?)',
+                opMember.order_id,
+                nextPfr,
+              ),
+            );
+          }
+        }
+      }
+    }
+  }
 
-  const row = updated.results[0];
+  let batchResults: D1Result<OperationRow>[];
+  try {
+    batchResults = await c.env.DB.batch<OperationRow>([
+      ...rekeyStatements,
+      liveDelta('-'),
+      c.env.DB.prepare(updateSql).bind(...updateBinds),
+      liveDelta('+', true),
+      ...(rekeyStatements.length > 0
+        ? [
+            abortIfIntegrity(
+              c.env.DB,
+              "NOT EXISTS (SELECT 1 FROM operations WHERE id = ? AND fiscal_receipt_id IS NOT NULL AND length(trim(fiscal_receipt_id)) > 0)",
+              id,
+            ),
+          ]
+        : []),
+    ]);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (message.includes('RECEIPT_IN_GROUP')) {
+      return fail(c, 'RECEIPT_IN_GROUP', 409);
+    }
+    if (
+      rekeyStatements.length > 0
+      && (message.includes('UNIQUE') || message.includes('CONSTRAINT') || message.includes('CHECK') || message.includes('integrity_guard'))
+    ) {
+      return fail(c, 'RECEIPT_ALREADY_GROUPED', 409);
+    }
+    throw error;
+  }
+  const offset = rekeyStatements.length;
+  const debitRes = batchResults[offset];
+  const updated = batchResults[offset + 1];
+  const creditRes = batchResults[offset + 2];
+
+  const row = updated?.results[0];
   if (!row) {
     if (changesProtected) {
       const linked = await c.env.DB.prepare(
@@ -3249,7 +3680,11 @@ apiV2.patch('/operations/:id', async (c) => {
   if (!ledgerApplied(debitRes) || !ledgerApplied(creditRes)) {
     return fail(c, 'LEDGER_EFFECT_MISSING', 409);
   }
-  return c.json({ operation: toOperationJson({ ...row, currency: account.currency }) });
+  const warnings = await computeOperationHygieneWarnings(c.env.DB, row);
+  return c.json({
+    operation: toOperationJson({ ...row, currency: account.currency }),
+    ...(warnings.length > 0 ? { warnings } : {}),
+  });
 });
 
 apiV2.delete('/operations/:id', async (c) => {
@@ -4064,6 +4499,16 @@ apiV2.post('/analytics', async (c) => {
   } catch (e) {
     if (e instanceof ValidationError) return failCaught(c, e);
     throw e;
+  }
+});
+
+apiV2.get('/receipts/integrity-report', async (c) => {
+  try {
+    const limit = normalizeIntegrityLimit(c.req.query('limit'));
+    return c.json(await buildReceiptsIntegrityReport(c.env.DB, { limit }));
+  } catch (error) {
+    if (error instanceof ValidationError) return failCaught(c, error);
+    throw error;
   }
 });
 

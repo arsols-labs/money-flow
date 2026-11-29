@@ -1047,6 +1047,9 @@
       "providerOrderId": "Order ID",
       "create": "Create order",
       "heading": "{{provider}} {{orderId}}",
+      "titleWithPlace": "{{provider}} order at {{place}}",
+      "titleFallback": "{{provider}} order",
+      "detailsId": "Order #{{id}}",
       "unknownTotal": "Order total: unknown",
       "declaredTotal": "Order total: {{amount}} ({{source}})",
       "posted": "Posted: {{amount}}",
@@ -1080,6 +1083,7 @@
       "reason": {
         "epoch_changed": "Link is from an older ledger and is not counted",
         "pfr_missing": "No fiscal document with this PFR",
+        "op_missing": "Linked operation is missing from the ledger",
         "conflict": "This document is also linked to another order and is not counted"
       },
       "componentType": {
@@ -1441,11 +1445,13 @@
     "DOCUMENT_ALREADY_IN_ORDER": "That fiscal document is already in an order",
     "COMPONENT_DUPLICATE": "That expected component is already on the order",
     "ORDER_NOT_FOUND": "Purchase order not found",
+    "ORDER_STALE": "The purchase order changed concurrently; reload it and retry with the current revision",
     "COMPONENT_NOT_FOUND": "Order component not found",
     "ORDER_FIELD_INVALID": "Order field {{field}} is invalid",
     "BACKUP_EPOCH_INCONSISTENT": "Backup order links do not match the ledger epoch",
     "ORDER_GROUPINGS_REMOVAL_UNCONFIRMED": "This backup has no order groupings. Confirm removal of {{orders}} existing groupings ({{components}} links).",
     "RECEIPT_ALREADY_GROUPED": "That receipt is already in a group",
+    "RECEIPT_IN_GROUP": "This operation belongs to a receipt group or purchase order; update or unlink the grouping first",
     "STALE_RECEIPT": "That receipt is no longer the document that was selected",
     "IDEMPOTENCY_CONFLICT": "This idempotency key was already used for a different request",
     "RECEIPT_GROUP_NOT_FOUND": "Receipt group not found",
@@ -1555,5 +1561,16 @@
       "pdf_layouts": "PDF layouts",
       "recurring_policies": "Recurring policies"
     }
+  },
+  "aiActions": {
+    "attachContext": "Attach",
+    "askAssistant": "Ask AI",
+    "contextSent": "Added",
+    "messageSent": "Sent",
+    "failed": "Action unavailable"
+  },
+  "mcp": {
+    "fullscreen": "Fullscreen",
+    "exitFullscreen": "Exit fullscreen"
   }
 }

@@ -139,6 +139,12 @@ describe.each(THEMES)('palette v2, $name theme', ({ t, hover }) => {
       ).toBeGreaterThanOrEqual(AA_NON_TEXT);
     }
   });
+
+  it('--scrollbar-thumb meets WCAG 1.4.11 non-text contrast (3:1) on --bg-card and --bg', () => {
+    const thumb = hex(t['--scrollbar-thumb']);
+    expect(contrast(thumb, card)).toBeGreaterThanOrEqual(AA_NON_TEXT);
+    expect(contrast(thumb, bg)).toBeGreaterThanOrEqual(AA_NON_TEXT);
+  });
 });
 
 describe('archived rows', () => {

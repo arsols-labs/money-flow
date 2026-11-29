@@ -1,5 +1,6 @@
 // Controls the order, visibility, and placement of blocks on the "Analytics" screen.
 // Isolated localStorage under the keys mf_analytics_layout_v1 and mf_analytics_filters_v1.
+import { readStorageItem, writeStorageItem, removeStorageItem } from './storage';
 
 export const ANALYTICS_STORAGE_KEY = 'mf_analytics_layout_v1';
 export const ANALYTICS_FILTERS_STORAGE_KEY = 'mf_analytics_filters_v1';
@@ -133,12 +134,8 @@ export function cloneConfig(config) {
  * filtering of unknown IDs, and filling in of missing blocks.
  */
 export function loadAnalyticsConfig() {
-  if (typeof localStorage === 'undefined') {
-    return cloneConfig(DEFAULT_ANALYTICS_CONFIG);
-  }
-
   try {
-    const raw = localStorage.getItem(ANALYTICS_STORAGE_KEY);
+    const raw = readStorageItem(ANALYTICS_STORAGE_KEY);
     if (!raw) return cloneConfig(DEFAULT_ANALYTICS_CONFIG);
 
     const parsed = JSON.parse(raw);
@@ -184,13 +181,12 @@ export function loadAnalyticsConfig() {
  * Saves the analytics configuration to localStorage.
  */
 export function saveAnalyticsConfig(config) {
-  if (typeof localStorage === 'undefined') return;
   try {
     const payload = {
       version: 1,
       blocks: config.map(({ id, visible, column }) => ({ id, visible, column })),
     };
-    localStorage.setItem(ANALYTICS_STORAGE_KEY, JSON.stringify(payload));
+    writeStorageItem(ANALYTICS_STORAGE_KEY, JSON.stringify(payload));
   } catch {}
 }
 
@@ -198,11 +194,7 @@ export function saveAnalyticsConfig(config) {
  * Resets the analytics configuration to the reference value and clears storage.
  */
 export function resetAnalyticsConfig() {
-  if (typeof localStorage !== 'undefined') {
-    try {
-      localStorage.removeItem(ANALYTICS_STORAGE_KEY);
-    } catch {}
-  }
+  removeStorageItem(ANALYTICS_STORAGE_KEY);
   return cloneConfig(DEFAULT_ANALYTICS_CONFIG);
 }
 
@@ -266,9 +258,8 @@ export function setBlockColumn(config, id, column, blockDefs = ANALYTICS_BLOCK_D
  * Loads saved filters for the "Analytics" screen from localStorage.
  */
 export function loadAnalyticsFilters() {
-  if (typeof localStorage === 'undefined') return { ...DEFAULT_ANALYTICS_FILTERS };
   try {
-    const raw = localStorage.getItem(ANALYTICS_FILTERS_STORAGE_KEY);
+    const raw = readStorageItem(ANALYTICS_FILTERS_STORAGE_KEY);
     if (!raw) return { ...DEFAULT_ANALYTICS_FILTERS };
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return { ...DEFAULT_ANALYTICS_FILTERS };
@@ -327,7 +318,7 @@ export function loadAnalyticsFilters() {
  * Saves "Analytics" filters to localStorage.
  */
 export function saveAnalyticsFilters(filters) {
-  if (typeof localStorage === 'undefined' || !filters) return;
+  if (!filters) return;
   try {
     const payload = {
       period: filters.period,
@@ -349,7 +340,7 @@ export function saveAnalyticsFilters(filters) {
       recurringOpen: typeof filters.recurringOpen === 'boolean' ? filters.recurringOpen : true,
       receiptsOpen: typeof filters.receiptsOpen === 'boolean' ? filters.receiptsOpen : true,
     };
-    localStorage.setItem(ANALYTICS_FILTERS_STORAGE_KEY, JSON.stringify(payload));
+    writeStorageItem(ANALYTICS_FILTERS_STORAGE_KEY, JSON.stringify(payload));
   } catch {}
 }
 
@@ -357,10 +348,6 @@ export function saveAnalyticsFilters(filters) {
  * Resets the saved "Analytics" filters to their default values.
  */
 export function resetAnalyticsFilters() {
-  if (typeof localStorage !== 'undefined') {
-    try {
-      localStorage.removeItem(ANALYTICS_FILTERS_STORAGE_KEY);
-    } catch {}
-  }
+  removeStorageItem(ANALYTICS_FILTERS_STORAGE_KEY);
   return { ...DEFAULT_ANALYTICS_FILTERS };
 }

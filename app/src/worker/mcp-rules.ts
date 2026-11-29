@@ -46,12 +46,14 @@ const WRITE_OUTPUT = {
   error: { type: 'string' },
 };
 
+import { buildMcpToolUiMeta } from './mcp-assets';
+
 export interface RulesToolDefinition {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
   outputSchema?: Record<string, unknown>;
-  _meta?: { ui: typeof WRITE_UI };
+  _meta?: Record<string, unknown>;
 }
 
 export function rulesToolDefinitions(notes: { mrtr: string; noAutoConfirm: string }): RulesToolDefinition[] {
@@ -61,7 +63,7 @@ export function rulesToolDefinitions(notes: { mrtr: string; noAutoConfirm: strin
   };
   const requestState = {
     type: 'string',
-    description: 'Token from the input_required response. Without it the tool writes nothing.',
+    description: 'Optional confirmation token returned by an input_required preview.',
   };
 
   return [
@@ -91,6 +93,10 @@ export function rulesToolDefinitions(notes: { mrtr: string; noAutoConfirm: strin
           set_key: { type: 'string' },
         },
       },
+      _meta: buildMcpToolUiMeta({
+        resourceUri: 'ui://money-flow/app',
+        visibility: ['model', 'app'],
+      }),
     },
     {
       name: 'rule_set_get',

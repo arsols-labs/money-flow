@@ -7,10 +7,19 @@ import {
   MCP_COMMAND_CATALOG,
   MCP_COMMAND_CATALOG_BY_NAME,
 } from '../src/worker/mcp-command-catalog';
+import {
+  NO_AUTO_CONFIRM_WRITE_TOOLS,
+} from '../src/shared/mcp-write-policy';
 
 interface ListedTool {
   name: string;
   description?: unknown;
+  annotations?: {
+    readOnlyHint?: boolean;
+    destructiveHint?: boolean;
+    idempotentHint?: boolean;
+    openWorldHint?: boolean;
+  };
   inputSchema?: {
     properties?: Record<string, unknown>;
   };
@@ -118,6 +127,18 @@ describe('MCP command catalog', () => {
         exposesAutoConfirm,
         `${entry.name}: auto_confirm schema exposure (${exposesAutoConfirm}) mismatches writeConfirmation (${entry.writeConfirmation})`
       ).toBe(shouldExposeAutoConfirm);
+
+      const annotations = toolsByName.get(entry.name)?.annotations;
+      expect(annotations?.readOnlyHint, `${entry.name}: readOnlyHint`).toBe(entry.access === 'read');
+      expect(annotations?.destructiveHint, `${entry.name}: destructiveHint`).toBe(entry.access === 'write');
+      expect(
+        entry.destructive,
+        `${entry.name}: catalog destructive must match write access`,
+      ).toBe(entry.access === 'write');
+      expect(
+        entry.writeConfirmation === 'always_required',
+        `${entry.name}: always_required must match NO_AUTO_CONFIRM_WRITE_TOOLS`
+      ).toBe(NO_AUTO_CONFIRM_WRITE_TOOLS.has(entry.name));
     }
   });
 });

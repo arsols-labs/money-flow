@@ -1075,6 +1075,9 @@
       "providerOrderId": "Номер заказа",
       "create": "Создать заказ",
       "heading": "{{provider}} {{orderId}}",
+      "titleWithPlace": "Заказ через {{provider}} в {{place}}",
+      "titleFallback": "Заказ через {{provider}}",
+      "detailsId": "Заказ #{{id}}",
       "unknownTotal": "Сумма заказа: неизвестна",
       "declaredTotal": "Сумма заказа: {{amount}} ({{source}})",
       "posted": "Проведено: {{amount}}",
@@ -1108,6 +1111,7 @@
       "reason": {
         "epoch_changed": "Связь из прежней книги и не учитывается",
         "pfr_missing": "Нет фискального документа с этим ПФР",
+        "op_missing": "Привязанная операция отсутствует в книге",
         "conflict": "Этот документ также привязан к другому заказу и не учитывается"
       },
       "componentType": {
@@ -1469,11 +1473,13 @@
     "DOCUMENT_ALREADY_IN_ORDER": "Этот фискальный документ уже в заказе",
     "COMPONENT_DUPLICATE": "Такой ожидаемый компонент уже есть в заказе",
     "ORDER_NOT_FOUND": "Заказ не найден",
+    "ORDER_STALE": "Заказ изменился одновременно с вашим запросом; обновите данные и повторите с актуальной ревизией",
     "COMPONENT_NOT_FOUND": "Компонент заказа не найден",
     "ORDER_FIELD_INVALID": "Поле заказа {{field}} недопустимо",
     "BACKUP_EPOCH_INCONSISTENT": "Связи заказа в копии не совпадают с эпохой книги",
     "ORDER_GROUPINGS_REMOVAL_UNCONFIRMED": "В этой копии нет группировок заказов. Подтвердите удаление существующих группировок: {{orders}} (связи: {{components}}).",
     "RECEIPT_ALREADY_GROUPED": "Этот чек уже в группе",
+    "RECEIPT_IN_GROUP": "Эта операция относится к группе чеков или заказу; сначала обновите или отвяжите группировку",
     "STALE_RECEIPT": "Этот чек больше не тот документ, который был выбран",
     "IDEMPOTENCY_CONFLICT": "Этот ключ идемпотентности уже использован для другого запроса",
     "RECEIPT_GROUP_NOT_FOUND": "Группа чеков не найдена",
@@ -1583,5 +1589,16 @@
       "pdf_layouts": "Раскладки PDF",
       "recurring_policies": "Политики регулярных правил"
     }
+  },
+  "aiActions": {
+    "attachContext": "В контекст",
+    "askAssistant": "Спросить ИИ",
+    "contextSent": "Добавлено",
+    "messageSent": "Отправлено",
+    "failed": "Действие недоступно"
+  },
+  "mcp": {
+    "fullscreen": "На весь экран",
+    "exitFullscreen": "Свернуть"
   }
 }

@@ -1047,6 +1047,9 @@
       "providerOrderId": "Bestellnummer",
       "create": "Bestellung anlegen",
       "heading": "{{provider}} {{orderId}}",
+      "titleWithPlace": "{{provider}}-Bestellung bei {{place}}",
+      "titleFallback": "{{provider}}-Bestellung",
+      "detailsId": "Bestellung #{{id}}",
       "unknownTotal": "Bestellsumme: unbekannt",
       "declaredTotal": "Bestellsumme: {{amount}} ({{source}})",
       "posted": "Gebucht: {{amount}}",
@@ -1080,6 +1083,7 @@
       "reason": {
         "epoch_changed": "Verknüpfung aus einem älteren Buch und wird nicht gezählt",
         "pfr_missing": "Kein Fiskalbeleg mit dieser PFR",
+        "op_missing": "Verknüpfte Operation fehlt im Buch",
         "conflict": "Dieses Dokument ist auch mit einer anderen Bestellung verknüpft und wird nicht gezählt"
       },
       "componentType": {
@@ -1441,11 +1445,13 @@
     "DOCUMENT_ALREADY_IN_ORDER": "Dieser Fiskalbeleg ist bereits in einer Bestellung",
     "COMPONENT_DUPLICATE": "Diese erwartete Komponente ist bereits in der Bestellung",
     "ORDER_NOT_FOUND": "Bestellung nicht gefunden",
+    "ORDER_STALE": "Die Bestellung wurde gleichzeitig geändert; neu laden und mit der aktuellen Revision erneut versuchen",
     "COMPONENT_NOT_FOUND": "Bestellkomponente nicht gefunden",
     "ORDER_FIELD_INVALID": "Bestellfeld {{field}} ist ungültig",
     "BACKUP_EPOCH_INCONSISTENT": "Die Bestellverknüpfungen der Sicherung passen nicht zur Buch-Epoche",
     "ORDER_GROUPINGS_REMOVAL_UNCONFIRMED": "Diese Sicherung hat keine Bestellgruppierungen. Entfernen von {{orders}} Gruppierungen ({{components}} Verknüpfungen) bestätigen.",
     "RECEIPT_ALREADY_GROUPED": "Dieser Beleg ist bereits in einer Gruppe",
+    "RECEIPT_IN_GROUP": "Diese Operation gehört zu einer Beleggruppe oder Bestellung; Gruppierung zuerst aktualisieren oder lösen",
     "STALE_RECEIPT": "Dieser Beleg ist nicht mehr das ausgewählte Dokument",
     "IDEMPOTENCY_CONFLICT": "Dieser Idempotenzschlüssel wurde schon für eine andere Anfrage verwendet",
     "RECEIPT_GROUP_NOT_FOUND": "Beleggruppe nicht gefunden",
@@ -1555,5 +1561,16 @@
       "pdf_layouts": "PDF-Layouts",
       "recurring_policies": "Wiederkehrende Richtlinien"
     }
+  },
+  "aiActions": {
+    "attachContext": "Anhängen",
+    "askAssistant": "KI fragen",
+    "contextSent": "Hinzugefügt",
+    "messageSent": "Gesendet",
+    "failed": "Aktion nicht verfügbar"
+  },
+  "mcp": {
+    "fullscreen": "Vollbild",
+    "exitFullscreen": "Vollbild beenden"
   }
 }

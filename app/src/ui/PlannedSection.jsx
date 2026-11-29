@@ -7,7 +7,8 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus, Trash2, ChevronDown, ChevronRight } from 'lucide-react';
 import { api } from './api';
-import { SectionSkeleton,  DataSection, useLoadWhenExpanded  } from './components';
+import { confirmAction } from './confirmDialog';
+import { SectionSkeleton, DataSection, BoundedList, useLoadWhenExpanded } from './components';
 import { useRefreshNonce } from './RefreshContext';
 import { formatMinor, minorToInputString, parseAmountToMinor } from './money';
 import { formatDayMonth, todayDateString } from './recurrence';
@@ -347,7 +348,7 @@ export default function PlannedSection({
   }));
 
   const handleDelete = (item) => {
-    if (!window.confirm(t('data.planned.deleteConfirm', { title: item.title }))) return;
+    if (!confirmAction(t('data.planned.deleteConfirm', { title: item.title }))) return;
     return runAction(() => serialize(async () => {
       await api.deletePlannedItem(item.id);
       await refresh();
@@ -433,9 +434,19 @@ export default function PlannedSection({
           )}
 
           {pendingView.length > 0 && (
-            <ul className="data-list">
-              {pendingView.map((item) => <PlannedRow key={item.id} {...rowProps(item)} />)}
-            </ul>
+            <BoundedList
+              items={pendingView}
+              previewCount={15}
+              batchSize={15}
+              mode="inline"
+              collapseMode="toLimit"
+              resetKey={search}
+              renderList={(visiblePending) => (
+                <ul className="data-list">
+                  {visiblePending.map((item) => <PlannedRow key={item.id} {...rowProps(item)} />)}
+                </ul>
+              )}
+            />
           )}
 
           {done.length > 0 && (

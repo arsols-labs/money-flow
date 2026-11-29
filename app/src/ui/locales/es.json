@@ -1047,6 +1047,9 @@
       "providerOrderId": "ID del pedido",
       "create": "Crear pedido",
       "heading": "{{provider}} {{orderId}}",
+      "titleWithPlace": "Pedido de {{provider}} en {{place}}",
+      "titleFallback": "Pedido de {{provider}}",
+      "detailsId": "Pedido #{{id}}",
       "unknownTotal": "Total del pedido: desconocido",
       "declaredTotal": "Total del pedido: {{amount}} ({{source}})",
       "posted": "Contabilizado: {{amount}}",
@@ -1080,6 +1083,7 @@
       "reason": {
         "epoch_changed": "El vínculo es de un libro anterior y no se cuenta",
         "pfr_missing": "No hay documento fiscal con este PFR",
+        "op_missing": "La operación vinculada falta en el libro",
         "conflict": "Este documento también está vinculado a otro pedido y no se cuenta"
       },
       "componentType": {
@@ -1441,11 +1445,13 @@
     "DOCUMENT_ALREADY_IN_ORDER": "Ese documento fiscal ya está en un pedido",
     "COMPONENT_DUPLICATE": "Ese componente esperado ya está en el pedido",
     "ORDER_NOT_FOUND": "Pedido no encontrado",
+    "ORDER_STALE": "El pedido cambió al mismo tiempo; recárguelo y vuelva a intentarlo con la revisión actual",
     "COMPONENT_NOT_FOUND": "Componente del pedido no encontrado",
     "ORDER_FIELD_INVALID": "El campo del pedido {{field}} no es válido",
     "BACKUP_EPOCH_INCONSISTENT": "Los vínculos del pedido en la copia no coinciden con la época del libro",
     "ORDER_GROUPINGS_REMOVAL_UNCONFIRMED": "Esta copia no tiene agrupaciones. Confirme quitar {{orders}} agrupaciones existentes ({{components}} vínculos).",
     "RECEIPT_ALREADY_GROUPED": "Ese recibo ya está en un grupo",
+    "RECEIPT_IN_GROUP": "Esta operación pertenece a un grupo de recibos o pedido; actualice o desvincule la agrupación primero",
     "STALE_RECEIPT": "Ese recibo ya no es el documento que se eligió",
     "IDEMPOTENCY_CONFLICT": "Esta clave de idempotencia ya se usó para otra solicitud",
     "RECEIPT_GROUP_NOT_FOUND": "Grupo de recibos no encontrado",
@@ -1555,5 +1561,16 @@
       "pdf_layouts": "Diseños PDF",
       "recurring_policies": "Políticas recurrentes"
     }
+  },
+  "aiActions": {
+    "attachContext": "Adjuntar",
+    "askAssistant": "Preguntar a IA",
+    "contextSent": "Añadido",
+    "messageSent": "Enviado",
+    "failed": "Acción no disponible"
+  },
+  "mcp": {
+    "fullscreen": "Pantalla completa",
+    "exitFullscreen": "Salir de pantalla completa"
   }
 }

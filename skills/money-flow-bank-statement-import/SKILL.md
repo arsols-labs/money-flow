@@ -37,10 +37,12 @@ file returns `PDF_ENCRYPTED`. Photos and scans are out of scope.
 3. To derive a template from an existing D1 template, call `template_create` with
    `copy_from` set to that id and a new `id`, or use `rule_set_clone` /
    `rule_entry_upsert` under versioned rules management.
-4. `template_create` accepts `auto_confirm: true` for an authenticated client.
-5. `template_update` accepts `auto_confirm: true` only when this same MCP
+4. `template_create` executes in one call by default for an authenticated client
+   (pass `auto_confirm: false` to request an MRTR confirmation preview first).
+5. `template_update` executes in one call by default only when this same MCP
    client created the template and no import batch has used it. Otherwise
-   repeat the call with the returned `requestState`.
+   two-step confirmation via `requestState` is required (and `auto_confirm: true`
+   is refused).
 6. `template_delete` never accepts `auto_confirm`. Confirm with `requestState`.
 
 A template document must pass the server's strict schema. The server rejects
@@ -80,11 +82,13 @@ Do not split a file to get past 2000 rows or 1048576 bytes.
 4. If `committable` is false, the preview names the missing account or the
    currency mismatch. Ask the user. Do not commit.
 5. Book only after the user agrees, unless the user already authorized
-   `auto_confirm` for this run.
-   - Agreed: call `statement_import_commit` with the same `idempotency_key`
-     and the preview `requestState`.
-   - Authorized unattended run: call `statement_import_commit` with the file
-     (or `upload_id`) and `auto_confirm: true`. Duplicates are skipped.
+   direct execution for this run.
+   - Agreed after preview: call `statement_import_commit` with the same
+     `idempotency_key` and the preview `requestState`.
+   - Direct authenticated commit: call `statement_import_commit` with the file
+     (or `upload_id`) and a fresh `idempotency_key` (executes immediately by
+     default for an authenticated client; pass `auto_confirm: false` to force
+     an MRTR confirmation preview). Duplicates are skipped.
 6. Treat the commit as booked only when `resultType` is `complete`. Read
    `added`, `skipped_duplicates`, and `batch_id`. Tell the user the app path
    in `view_path` (`#/data/import`) and that the whole batch can be undone

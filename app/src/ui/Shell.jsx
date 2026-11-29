@@ -15,9 +15,10 @@
 // panels inside sections sit exactly under the header using this variable.
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Activity, ChartPie, DatabaseZap, Shield, ShieldAlert, MoreHorizontal, Check, RefreshCw, SlidersHorizontal, LogOut } from 'lucide-react';
+import { Activity, ChartPie, DatabaseZap, Shield, ShieldAlert, RefreshCw, SlidersHorizontal, LogOut } from 'lucide-react';
 import { ThemeDropdown, LanguageDropdown, BaseCurrencyDropdown, buildCurrencyOptions } from './components';
 import { api } from './api';
+import { useRouter } from './router';
 import { useRefresh, useRefreshNonce } from './RefreshContext';
 import { hasRequiredCurrencyConfig, loadRuntimeConfig, useRuntimeConfig } from './runtimeConfig';
 import { resolveTheme, themePng32Url } from './theme';
@@ -52,18 +53,13 @@ export default function Shell({ theme, setTheme, resolvedTheme, demoMode = false
   const runtimeConfig = useRuntimeConfig();
   const needsCurrencySetup =
     runtimeConfig.loaded && !runtimeConfig.error && !hasRequiredCurrencyConfig(runtimeConfig);
-  const [tab, setTab] = useState(tabFromHash);
+  const { hash, navigate } = useRouter();
+  const tab = tabFromHash(hash);
   const [baseCurrency, setBaseCurrency] = useState(null);
   const [currencyOptions, setCurrencyOptions] = useState([]);
   const [pulseCustomizing, setPulseCustomizing] = useState(false);
   const [analyticsCustomizing, setAnalyticsCustomizing] = useState(false);
   const [dataCustomizing, setDataCustomizing] = useState(false);
-
-  useEffect(() => {
-    const onHash = () => setTab(tabFromHash());
-    window.addEventListener('hashchange', onHash);
-    return () => window.removeEventListener('hashchange', onHash);
-  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -88,8 +84,7 @@ export default function Shell({ theme, setTheme, resolvedTheme, demoMode = false
   const logoTheme = resolveTheme(resolvedTheme ?? theme);
   const activeTab = ALL_TABS.find(t => t.key === tab) ?? ALL_TABS[0];
   const goTo = (t) => {
-    if (typeof window !== 'undefined') window.location.hash = t.hash;
-    setTab(t.key);
+    navigate(t.hash);
   };
 
   const appbarRef = useRef(null);
@@ -247,10 +242,7 @@ export default function Shell({ theme, setTheme, resolvedTheme, demoMode = false
               <button
                 type="button"
                 className="btn-secondary"
-                onClick={() => {
-                  if (typeof window !== 'undefined') window.location.hash = '#/data/rules';
-                  setTab('data');
-                }}
+                onClick={() => navigate('#/data/rules')}
               >
                 {t('onboarding.openSettings')}
               </button>

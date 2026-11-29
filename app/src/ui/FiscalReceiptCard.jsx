@@ -5,6 +5,7 @@ import { formatMinor } from './money';
 import { compactComment, ReceiptUrlLink } from './ReceiptUrlLink';
 import { intlLocale } from './language';
 import { receiptCalendarDate } from '../shared/receipt-groups';
+import { AiContextButtons } from './aiContext';
 
 export default function FiscalReceiptCard({
   receipt,
@@ -107,6 +108,19 @@ export default function FiscalReceiptCard({
               </div>
             );
           })}
+          <AiContextButtons
+            kind="fiscal_receipt"
+            testId="ai-action-receipt"
+            prompt="Review this Money Flow fiscal receipt and summarize key items or anomalies."
+            fields={{
+              store: receipt.store,
+              date: calDate || receipt.date,
+              total_minor: receipt.total_minor,
+              currency,
+              positions_count: receipt.positions_count,
+              fiscal_receipt_id: receipt.fiscal_receipt_id,
+            }}
+          />
         </div>
       )}
     </div>

@@ -7,6 +7,7 @@ import { CLOSING_BALANCE_MISMATCH_WARNING } from '../shared/statement-import/typ
 import { api } from './api';
 import { formatMinor } from './money';
 import { useRefresh, useRefreshNonce } from './RefreshContext';
+import { useRouter } from './router';
 import CategoryRulesEditor, { CategoryTextField } from './CategoryRulesEditor';
 import { StatementTemplatesPanel } from './StatementTemplatesPanel';
 import {
@@ -336,7 +337,7 @@ function MappingFields({ mapping, setMapping, options, setOptions }) {
   );
 }
 
-function PreviewTable({ group, rows, accounts, catalog, onAccount, onInclude, onCategory }) {
+function PreviewTable({ group, accounts, catalog, onAccount, onInclude, onCategory }) {
   const { t, i18n } = useTranslation();
   const account = accounts.find((item) => item.id === group.accountId);
   const matchKey = matchLabelKey(group.match);
@@ -831,7 +832,6 @@ export function StatementImportView({
         <PreviewTable
           key={group.key}
           group={group}
-          rows={rows}
           accounts={accounts}
           catalog={catalog}
           onAccount={onAccount}
@@ -977,13 +977,14 @@ export default function StatementImportSection({ accounts = [] }) {
   const [expanded, setExpanded] = useState(false);
   const fileSeq = useRef(0);
 
+  const { hash } = useRouter();
+
   useEffect(() => {
-    const hash = typeof window !== 'undefined' ? window.location.hash : '';
     if (hash === '#/data/import') {
       setExpanded(true);
       requestAnimationFrame(() => document.getElementById('import')?.scrollIntoView({ block: 'start' }));
     }
-  }, []);
+  }, [hash]);
 
   useEffect(() => {
     let cancelled = false;

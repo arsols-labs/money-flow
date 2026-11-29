@@ -4,3 +4,5 @@ dist/
 .wrangler/
 wrangler.local.jsonc
 .setup-state.json
+coverage/
+.vitest/

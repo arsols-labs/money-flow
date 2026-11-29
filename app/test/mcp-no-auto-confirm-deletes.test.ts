@@ -2,6 +2,11 @@ import { env } from 'cloudflare:test';
 import { beforeEach, describe, expect, it } from 'vitest';
 import mcpApp from '../src/worker/mcp-server';
 import type { Env } from '../src/worker/types';
+import {
+  DESTRUCTIVE_ANNOTATION_TOOLS,
+  NO_AUTO_CONFIRM_TOOL_NOTE,
+  noAutoConfirmRefusalMessage,
+} from '../src/shared/mcp-write-policy';
 import { seedAllTestRules } from './seed-test-rules';
 
 const typedEnv = env as unknown as Env;
@@ -18,13 +23,13 @@ const REFUSING_TOOLS = [
   'recurring_item_delete',
   'fx_rate_delete',
   'data_reset',
+  'category_rule_delete',
   'template_delete',
   'statement_import_undo',
   'purchase_order_component_unlink',
   'purchase_order_delete',
   'receipt_group_receipt_unlink',
   'receipt_group_delete',
-  'receipt_group_rename',
   'rule_set_delete',
   'rule_entry_delete',
   'rules_bundle_import',
@@ -36,13 +41,11 @@ const NEWLY_REFUSING = [
   'recurring_item_delete',
   'fx_rate_delete',
   'data_reset',
+  'category_rule_delete',
 ] as const;
 
-const REFUSAL_CATALOG =
-  'auto_confirm is not accepted for account_delete, account_alias_delete, transfer_delete, backup_import, operation_delete, planned_item_delete, recurring_item_delete, fx_rate_delete, data_reset, template_delete, statement_import_undo, purchase_order_component_unlink, purchase_order_delete, receipt_group_receipt_unlink, receipt_group_delete, receipt_group_rename, rule_set_delete, rule_entry_delete, rules_bundle_import, and for setting_set when the key is base_currency; a human confirmation is always required.';
-
 function refusalError(name: string) {
-  return `Error executing tool: auto_confirm is not accepted for ${name}; a destructive change always needs a human confirmation through requestState`;
+  return noAutoConfirmRefusalMessage(name);
 }
 
 async function call(name: string, args: Record<string, unknown>, scopes: string[] = ['read', 'write']) {
@@ -116,9 +119,15 @@ describe('MCP delete tools and data_reset refuse auto_confirm', () => {
       const tool: any = byName.get(name);
       expect(tool, name).toBeDefined();
       expect(tool.inputSchema.properties.auto_confirm, name).toBeUndefined();
-      expect(tool.description, name).toContain(REFUSAL_CATALOG);
+      expect(tool.description, name).toContain(NO_AUTO_CONFIRM_TOOL_NOTE.trim());
+      expect(tool.description, name).not.toContain('operation_delete, planned_item_delete');
+      expect(tool.annotations.destructiveHint, name).toBe(true);
     }
-    expect((byName.get('setting_set') as any).description).toContain(REFUSAL_CATALOG);
+    const renameTool: any = byName.get('receipt_group_rename');
+    expect(renameTool.inputSchema.properties.auto_confirm).toBeDefined();
+    expect(renameTool.annotations.destructiveHint).toBe(true);
+    expect((byName.get('setting_set') as any).description).toContain('auto_confirm is refused for that key');
+    expect((byName.get('setting_set') as any).description).not.toContain('auto_confirm is not accepted for this tool');
     expect((byName.get('setting_set') as any).inputSchema.properties.auto_confirm).toBeDefined();
     const fxSet: any = byName.get('fx_rate_set');
     expect(fxSet.inputSchema.properties.auto_confirm).toBeDefined();
@@ -234,7 +243,7 @@ describe('newly refusing tool names stay in the catalog', () => {
   it('covers each newly refusing tool', () => {
     for (const name of NEWLY_REFUSING) {
       expect(REFUSING_TOOLS).toContain(name);
-      expect(REFUSAL_CATALOG).toContain(name);
+      expect(DESTRUCTIVE_ANNOTATION_TOOLS.has(name)).toBe(true);
     }
   });
 });

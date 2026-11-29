@@ -1,11 +1,14 @@
 import { env } from 'cloudflare:test';
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import app from '../src/worker/index';
+import mcpApp from '../src/worker/mcp-server';
 import { createSessionCookie } from '../src/worker/auth';
 import type { Env } from '../src/worker/types';
 import { parseBackupDocument } from '../src/worker/backup';
 import { PURCHASE_ORDERS_EPOCH_KEY } from '../src/shared/purchase-orders';
+import { abortIfPfrTaken } from '../src/worker/receipt-groups';
 import { expectErrorCode } from './api-error-helpers';
+import { assertReceiptMembershipInvariants } from './receipt-membership-invariant';
 import { seedAllTestRules } from './seed-test-rules';
 
 let cookie: string;
@@ -41,6 +44,10 @@ beforeEach(async () => {
     ),
   ]);
   await seedAllTestRules(env.DB);
+});
+
+afterEach(async () => {
+  await assertReceiptMembershipInvariants(env.DB);
 });
 
 async function api(method: string, path: string, body?: unknown): Promise<Response> {
@@ -131,17 +138,35 @@ describe('purchase orders API', () => {
     const epochBefore = await env.DB.prepare('SELECT value FROM settings WHERE key = ?').bind(PURCHASE_ORDERS_EPOCH_KEY).first();
     expect(epochBefore).toBeNull();
     const order = await createOrder();
-    const rejected = await api('POST', `/api/v2/purchase-orders/${order.id}/components`, {
+    const linkedOp = await api('POST', `/api/v2/purchase-orders/${order.id}/components`, {
       target_kind: 'operation',
       operation_id: created.id,
       component_type: 'goods',
     });
-    expect(rejected.status).toBe(422);
-    await expectErrorCode(rejected, 'OPERATION_LINK_UNSUPPORTED');
-    const rows = await env.DB.prepare('SELECT COUNT(*) AS n FROM purchase_order_components').first<{ n: number }>();
-    expect(rows?.n).toBe(0);
-    const epochAfter = await env.DB.prepare('SELECT value FROM settings WHERE key = ?').bind(PURCHASE_ORDERS_EPOCH_KEY).first();
-    expect(epochAfter).toBeNull();
+    expect(linkedOp.status).toBe(201);
+    const linkBody = await linkedOp.json() as {
+      created: boolean;
+      component_id: number | null;
+      receipt_key: string | null;
+      order: { components: Array<{ target_kind: string; receipt_key: string | null; resolved: boolean }> };
+    };
+    expect(linkBody.created).toBe(true);
+    expect(linkBody.component_id).toBeNull();
+    expect(linkBody.receipt_key).toMatch(/^op:[0-9a-f-]+$/);
+    expect(linkBody.order.components[0]?.resolved).toBe(true);
+    // Deleting the linked operation releases op: membership via trigger; a replacement row with the same id gets a new token.
+    await env.DB.prepare('DELETE FROM operations WHERE id = ?').bind(before!.id).run();
+    await env.DB.prepare(
+      `INSERT INTO operations (id, date, account_id, kind, item, store, amount_minor, source)
+       VALUES (?, ?, ?, ?, 'After delete', 'Store C', ?, 'manual')`,
+    ).bind(before!.id, before!.date, before!.account_id, before!.kind, before!.amount_minor).run();
+    const released = await env.DB.prepare(
+      'SELECT 1 FROM receipt_membership WHERE receipt_key = ?',
+    ).bind(linkBody.receipt_key!).first();
+    expect(released).toBeNull();
+    const reconfirm = await api('POST', `/api/v2/purchase-orders/${order.id}/components/1/reconfirm`, {});
+    expect(reconfirm.status).toBe(422);
+    await expectErrorCode(reconfirm, 'OPERATION_LINK_UNSUPPORTED');
     const schema = await env.DB.prepare(
       "SELECT sql FROM sqlite_master WHERE name = 'purchase_order_components'",
     ).first<{ sql: string }>();
@@ -522,6 +547,397 @@ describe('purchase orders API', () => {
     const backup = await api('GET', '/api/v2/backup/export');
     const dump = await backup.json() as { tables: { settings: Array<{ key: string; value: string }> } };
     expect(dump.tables.settings).toContainEqual({ key: PURCHASE_ORDERS_EPOCH_KEY, value: epoch!.value });
+  });
+
+  it('rejects reserved provider slug "manual" on purchase-order creation', async () => {
+    const res = await api('POST', '/api/v2/purchase-orders', {
+      provider: 'manual',
+      provider_order_id: 'collide-manual-1',
+    });
+    expect(res.status).toBe(400);
+    await expectErrorCode(res, 'ORDER_FIELD_INVALID');
+  });
+
+  it('AC1: links URL-less operation to provider order and includes it in ?has_receipt=1', async () => {
+    const acc = await account();
+    await operation(acc.id, { item: 'Main basket', fiscal_receipt_id: 'PERSU-MAIN-1', amount_minor: -383388 });
+    const adj = await operation(acc.id, {
+      item: 'Weight diff', fiscal_receipt_id: null, receipt_url: null, amount_minor: -2502,
+    });
+    const adjRow = await env.DB.prepare('SELECT receipt_identity_token FROM operations WHERE id = ?').bind(adj.id).first<{ receipt_identity_token: string }>();
+    expect(adjRow?.receipt_identity_token).toMatch(/^[0-9a-f-]{36}$/);
+
+    // Before claiming, URL-less op without PFR is excluded from ?has_receipt=1
+    const beforeFilter = await (await api('GET', '/api/v2/operations?has_receipt=1')).json() as { operations: Array<{ id: number }> };
+    expect(beforeFilter.operations.map((o) => o.id)).not.toContain(adj.id);
+
+    const order = await createOrder({ provider_order_id: 'persu-9', order_total_minor: 385890 });
+    await api('POST', `/api/v2/purchase-orders/${order.id}/components`, {
+      target_kind: 'pfr', component_type: 'goods', fiscal_receipt_id: 'PERSU-MAIN-1',
+    });
+    const linked = await api('POST', `/api/v2/purchase-orders/${order.id}/components`, {
+      target_kind: 'operation', component_type: 'other', operation_id: adj.id, label: 'Order adjustment',
+    });
+    expect(linked.status).toBe(201);
+    const body = await linked.json() as { order: { status: string; difference_minor: number; posted: Array<{ posted_total_minor: number }> } };
+    expect(body.order.posted[0]?.posted_total_minor).toBe(385890);
+    expect(body.order.status).toBe('complete');
+    expect(body.order.difference_minor).toBe(0);
+
+    const afterFilter = await (await api('GET', '/api/v2/operations?has_receipt=1')).json() as { operations: Array<{ id: number }> };
+    expect(afterFilter.operations.map((o) => o.id)).toContain(adj.id);
+
+    const inspected = await (await api('GET', `/api/v2/purchase-orders/${order.id}`)).json() as {
+      order: { receipts: Array<{ operation_id: number; receipt_key: string; pfr_canonical: string | null }> };
+    };
+    expect(inspected.order.receipts.map((r) => r.operation_id)).toEqual([adj.id - 1, adj.id].sort((a, b) => a - b));
+    expect(inspected.order.receipts.find((r) => r.operation_id === adj.id)?.receipt_key).toBe(`op:${adjRow!.receipt_identity_token}`);
+  });
+
+  it('AC7: atomically re-keys op:T -> pfr:X on PATCH /operations/:id, merges into same order, rejects cross-order 409, and trigger blocks raw SQL bypass', async () => {
+    const acc = await account();
+    const opA = await operation(acc.id, { item: 'Op A', fiscal_receipt_id: null, receipt_url: null, amount_minor: -1000 });
+    const opB = await operation(acc.id, { item: 'Op B', fiscal_receipt_id: null, receipt_url: null, amount_minor: -500 });
+    await operation(acc.id, { item: 'Other order op', fiscal_receipt_id: 'TAKEN-PFR-99', amount_minor: -700 });
+
+    const order1 = await createOrder({ provider_order_id: 'rekey-1', order_total_minor: 1500 });
+    const order2 = await createOrder({ provider_order_id: 'rekey-2', order_total_minor: 700 });
+    await api('POST', `/api/v2/purchase-orders/${order1.id}/components`, {
+      target_kind: 'operation', component_type: 'goods', operation_id: opA.id, label: 'Initial op',
+    });
+    await api('POST', `/api/v2/purchase-orders/${order2.id}/components`, {
+      target_kind: 'pfr', component_type: 'goods', fiscal_receipt_id: 'TAKEN-PFR-99',
+    });
+
+    // Cross-order conflict -> 409 RECEIPT_ALREADY_GROUPED and op stays on op:T
+    const conflict = await api('PATCH', `/api/v2/operations/${opA.id}`, { fiscal_receipt_id: 'taken-pfr-99' });
+    expect(conflict.status).toBe(409);
+    await expectErrorCode(conflict, 'RECEIPT_ALREADY_GROUPED');
+
+    // Unclaimed PFR -> atomically re-keys op:T -> pfr:NEW-PFR-1 on order1 (revision bumped)
+    const rekeyed = await api('PATCH', `/api/v2/operations/${opA.id}`, { fiscal_receipt_id: 'new-pfr-1' });
+    expect(rekeyed.status).toBe(200);
+    const viewed = await (await api('GET', `/api/v2/purchase-orders/${order1.id}`)).json() as {
+      order: { revision: number; components: Array<{ target_kind: string; pfr_canonical: string | null; label: string | null }> };
+    };
+    expect(viewed.order.revision).toBe(2);
+    expect(viewed.order.components).toHaveLength(1);
+    expect(viewed.order.components[0]).toMatchObject({
+      target_kind: 'pfr',
+      pfr_canonical: 'NEW-PFR-1',
+      label: 'Initial op',
+    });
+
+    // Adding a second op with the SAME PFR already on order1 merges opB's op: claim cleanly into order1
+    await api('POST', `/api/v2/purchase-orders/${order1.id}/components`, {
+      target_kind: 'operation', component_type: 'service_fee', operation_id: opB.id,
+    });
+    const merged = await api('PATCH', `/api/v2/operations/${opB.id}`, { fiscal_receipt_id: 'NEW-PFR-1' });
+    expect(merged.status).toBe(200);
+    const mergedOrder = await (await api('GET', `/api/v2/purchase-orders/${order1.id}`)).json() as {
+      order: { posted: Array<{ posted_total_minor: number }>; components: Array<unknown> };
+    };
+    expect(mergedOrder.order.components).toHaveLength(1);
+    expect(mergedOrder.order.posted[0]?.posted_total_minor).toBe(1500);
+
+    // Raw SQL UPDATE adding PFR to a claimed op: must abort via trigger with RECEIPT_IN_GROUP
+    const opC = await operation(acc.id, { item: 'Op C', fiscal_receipt_id: null, receipt_url: null, amount_minor: -300 });
+    await api('POST', `/api/v2/purchase-orders/${order2.id}/components`, {
+      target_kind: 'operation', component_type: 'other', operation_id: opC.id,
+    });
+    await expect(
+      env.DB.prepare("UPDATE operations SET fiscal_receipt_id = 'BYPASS-PFR' WHERE id = ?").bind(opC.id).run(),
+    ).rejects.toThrow(/RECEIPT_IN_GROUP/);
+  });
+
+  it('AC8: deleting an operation via API or statement_import_undo releases op: membership', async () => {
+    const acc = await account();
+    const manualOp = await operation(acc.id, { item: 'Temp fee', fiscal_receipt_id: null, receipt_url: null, amount_minor: -300 });
+    const order = await createOrder({ provider_order_id: 'delete-release-1', order_total_minor: 300 });
+    await api('POST', `/api/v2/purchase-orders/${order.id}/components`, {
+      target_kind: 'operation', component_type: 'delivery_fee', operation_id: manualOp.id,
+    });
+
+    const del = await api('DELETE', `/api/v2/operations/${manualOp.id}`);
+    expect(del.status).toBe(204);
+    const afterDel = await (await api('GET', `/api/v2/purchase-orders/${order.id}`)).json() as {
+      order: { components: unknown[] };
+    };
+    expect(afterDel.order.components).toEqual([]);
+
+    // Now test statement import commit + trigger token mint + statement_import_undo release
+    const imported = await api('POST', '/api/v2/statement-imports', {
+      idempotency_key: 'idem-stmt-op-release',
+      category_mode: 'manual',
+      file_count: 1,
+      rows: [{
+        include: true,
+        date: '2026-11-02',
+        account_id: acc.id,
+        kind: 'expense',
+        store: 'Statement shop',
+        description: 'Imported fee',
+        category: 'Food',
+        subcategory: null,
+        amount_minor: -450,
+        currency: 'RSD',
+        bank_transaction_id: 'tx-stmt-rel-1',
+      }],
+    });
+    expect(imported.status).toBe(201);
+    const importBody = await imported.json() as { batch: { id: number }; inserted: Array<{ id: number }> };
+    const impOpId = importBody.inserted[0]!.id;
+    const impTokenRow = await env.DB.prepare('SELECT receipt_identity_token FROM operations WHERE id = ?')
+      .bind(impOpId).first<{ receipt_identity_token: string | null }>();
+    expect(impTokenRow?.receipt_identity_token).toMatch(/^[0-9a-f-]{36}$/);
+
+    await api('POST', `/api/v2/purchase-orders/${order.id}/components`, {
+      target_kind: 'operation', component_type: 'other', operation_id: impOpId,
+    });
+    const undo = await api('POST', `/api/v2/statement-imports/${importBody.batch.id}/undo`, {
+      confirm: true, phrase: 'UNDO IMPORT',
+    });
+    expect(undo.status).toBe(200);
+    const afterUndo = await env.DB.prepare('SELECT COUNT(*) AS n FROM receipt_membership WHERE order_id = ?')
+      .bind(order.id).first<{ n: number }>();
+    expect(afterUndo?.n).toBe(0);
+  });
+
+  it('mints receipt_identity_token eagerly on planned, recurring, POST, and raw SQL inserts (leaving transfers null)', async () => {
+    const acc = await account();
+    const acc2 = await account();
+    const planned = await (await api('POST', '/api/v2/planned-items', {
+      date: '2026-11-03', title: 'Planned buy', amount_minor: -500, currency: 'RSD', account_id: acc.id,
+    })).json() as { planned_item: { id: number } };
+    const matPlanned = await api('PATCH', `/api/v2/planned-items/${planned.planned_item.id}`, {
+      done: true,
+    });
+    expect(matPlanned.status).toBe(200);
+
+    const rec = await (await api('POST', '/api/v2/recurring-items', {
+      title: 'Monthly plan', amount_minor: -600, currency: 'RSD', account_id: acc.id,
+      frequency: 'monthly', day_of_month: 1, next_due_date: '2026-11-01',
+    })).json() as { recurring_item: { id: number } };
+    const matRec = await api('POST', `/api/v2/recurring-items/${rec.recurring_item.id}/close-period`, {
+      date: '2026-11-01', account_id: acc.id, item: 'Monthly plan', amount_minor: -600,
+    });
+    expect([200, 201]).toContain(matRec.status);
+
+    const transfer = await api('POST', '/api/v2/transfers', {
+      date: '2026-11-04', from_account_id: acc.id, to_account_id: acc2.id,
+      from_amount_minor: 1000, to_amount_minor: 1000, item: 'Move',
+    });
+    expect(transfer.status).toBe(201);
+
+    const rows = await env.DB.prepare('SELECT kind, receipt_identity_token FROM operations').all<{
+      kind: string; receipt_identity_token: string | null;
+    }>();
+    const transfers = rows.results.filter((r) => r.kind === 'transfer_out' || r.kind === 'transfer_in');
+    const nonTransfers = rows.results.filter((r) => r.kind !== 'transfer_out' && r.kind !== 'transfer_in');
+    expect(transfers.length).toBe(2);
+    expect(nonTransfers.length).toBeGreaterThanOrEqual(2);
+    expect(transfers.every((r) => r.receipt_identity_token === null)).toBe(true);
+    expect(nonTransfers.every((r) => /^[0-9a-f-]{36}$/.test(r.receipt_identity_token ?? ''))).toBe(true);
+  });
+
+  it('AC10: executes read endpoints and MCP read tools with zero SQL writes', async () => {
+    const acc = await account();
+    await operation(acc.id, { item: 'Read test', fiscal_receipt_id: 'READ-PFR-1', amount_minor: -100 });
+    const opNoPfr = await operation(acc.id, { item: 'Read URL-less', fiscal_receipt_id: null, receipt_url: null, amount_minor: -200 });
+    const order = await createOrder({ provider_order_id: 'read-check-1' });
+    await api('POST', `/api/v2/purchase-orders/${order.id}/components`, {
+      target_kind: 'operation', component_type: 'other', operation_id: opNoPfr.id,
+    });
+
+    await env.DB.prepare(`INSERT INTO oauth_clients (id, name, created_at) VALUES ('read-audit-client', 'Read Audit', datetime('now'))`).run();
+
+    let phase: 'rest' | 'mcp' = 'rest';
+    const restWriteQueries: string[] = [];
+    const mcpDomainWriteQueries: string[] = [];
+    const spyingDb = new Proxy(env.DB, {
+      get(target, prop) {
+        if (prop === 'prepare') {
+          return (sqlText: string) => {
+            if (/^\s*(?:with\b[\s\S]*?)?\b(insert|update|delete|replace)\b/i.test(sqlText)) {
+              if (phase === 'rest') {
+                restWriteQueries.push(sqlText);
+              } else if (!/^\s*(?:UPDATE\s+oauth_tokens\b|(?:DELETE\s+FROM|INSERT\s+INTO)\s+mcp_audit_log\b)/i.test(sqlText)) {
+                mcpDomainWriteQueries.push(sqlText);
+              }
+            }
+            return target.prepare(sqlText);
+          };
+        }
+        const value = Reflect.get(target, prop);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    const spyingEnv = { ...(env as unknown as Env), DB: spyingDb } as Env;
+
+    for (const path of [
+      '/api/v2/receipt-groups',
+      '/api/v2/purchase-orders',
+      `/api/v2/purchase-orders/${order.id}`,
+      '/api/v2/operations?has_receipt=1',
+      '/api/v2/receipts/integrity-report',
+    ]) {
+      const res = await app.request(path, { method: 'GET', headers: { Cookie: cookie } }, spyingEnv);
+      expect(res.status, path).toBe(200);
+    }
+    phase = 'mcp';
+    for (const [tool, args] of [
+      ['receipt_groups_list', {}],
+      ['purchase_orders_list', {}],
+      ['purchase_order_get', { order_id: order.id }],
+      ['operations_list', { has_receipt: true }],
+      ['receipts_integrity_report', {}],
+    ] as const) {
+      const rpcRes = await mcpApp.fetch(new Request('http://localhost/mcp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: tool, arguments: args } }),
+      }), spyingEnv, { props: { scopes: ['read'], clientId: 'read-audit-client' } } as any);
+      expect(rpcRes.status, tool).toBe(200);
+    }
+    expect(restWriteQueries, 'REST read paths must emit zero write queries').toEqual([]);
+    expect(mcpDomainWriteQueries, 'MCP read tools must emit zero domain/receipt SQL writes').toEqual([]);
+  });
+
+  it('aborts and rolls back batches via integrity_guard when constraints hold', async () => {
+    const acc = await account();
+    const order = await createOrder({ provider_order_id: 'guard-test-1' });
+    await operation(acc.id, { item: 'Guard item', fiscal_receipt_id: 'GUARD-PFR-1', amount_minor: -900 });
+    await api('POST', `/api/v2/purchase-orders/${order.id}/components`, {
+      target_kind: 'pfr', component_type: 'goods', fiscal_receipt_id: 'GUARD-PFR-1',
+    });
+
+    // Direct integrity_guard abort rolls back preceding statements in batch
+    await expect(
+      env.DB.batch([
+        env.DB.prepare("UPDATE purchase_orders SET note = 'Should roll back' WHERE id = ?").bind(order.id),
+        env.DB.prepare('INSERT INTO integrity_guard (ok) SELECT 0 WHERE 1 = 1'),
+      ]),
+    ).rejects.toThrow();
+    const noteAfter = await env.DB.prepare('SELECT note FROM purchase_orders WHERE id = ?').bind(order.id).first<{ note: string | null }>();
+    expect(noteAfter?.note).toBeNull();
+
+    // abortIfPfrTaken aborts batch via integrity_guard
+    await expect(
+      env.DB.batch([
+        env.DB.prepare("UPDATE purchase_orders SET note = 'Conflict roll back' WHERE id = ?").bind(order.id),
+        abortIfPfrTaken(env.DB, 'GUARD-PFR-1', order.id + 999, 999999),
+      ]),
+    ).rejects.toThrow();
+    const noteAfterTaken = await env.DB.prepare('SELECT note FROM purchase_orders WHERE id = ?').bind(order.id).first<{ note: string | null }>();
+    expect(noteAfterTaken?.note).toBeNull();
+  });
+
+  it('rejects malformed receipt_key encoding with 400 and bumps revision atomically on link', async () => {
+    const acc = await account();
+    const order = await createOrder({ provider_order_id: 'rev-atomic-1' });
+    await operation(acc.id, { item: 'Milk', fiscal_receipt_id: 'REV-PFR-1', amount_minor: -300 });
+
+    const pfrLink = await api('POST', `/api/v2/purchase-orders/${order.id}/components`, {
+      target_kind: 'pfr', component_type: 'goods', fiscal_receipt_id: 'REV-PFR-1',
+    });
+    expect(pfrLink.status).toBe(201);
+    expect(((await pfrLink.json()) as { order: { revision: number } }).order.revision).toBe(1);
+
+    // Idempotent replay on same PFR does NOT increment revision
+    const pfrReplay = await api('POST', `/api/v2/purchase-orders/${order.id}/components`, {
+      target_kind: 'pfr', component_type: 'goods', fiscal_receipt_id: 'REV-PFR-1',
+    });
+    expect(pfrReplay.status).toBe(200);
+    expect(((await pfrReplay.json()) as { order: { revision: number } }).order.revision).toBe(1);
+
+    const expectedLink = await api('POST', `/api/v2/purchase-orders/${order.id}/components`, {
+      target_kind: 'expected', component_type: 'delivery_fee', expected_amount_minor: 150, expected_currency: 'RSD',
+    });
+    expect(expectedLink.status).toBe(201);
+    expect(((await expectedLink.json()) as { order: { revision: number } }).order.revision).toBe(2);
+
+    const badPoKey = await api('DELETE', `/api/v2/purchase-orders/${order.id}/receipts/%E0%A4%A`);
+    expect(badPoKey.status).toBe(400);
+    await expectErrorCode(badPoKey, 'ORDER_FIELD_INVALID');
+
+    const badGroupKey = await api('DELETE', '/api/v2/receipt-groups/1/receipts/%E0%A4%A?idempotency_key=idem-bad-pct');
+    expect(badGroupKey.status).toBe(400);
+    await expectErrorCode(badGroupKey, 'RECEIPT_GROUP_FIELD_INVALID');
+  });
+
+  it('persists, projects, and clears display_name and exposes place and FX base conversion on provider orders', async () => {
+    const acc = await account();
+    const rateRes = await api('PUT', '/api/v2/fx-rates/RSD', { rate: '0.01' });
+    expect(rateRes.status).toBe(200);
+    await operation(acc.id, {
+      store: 'CRAFTER Karaburma',
+      item: 'Hammer',
+      amount_minor: -1500,
+      fiscal_receipt_id: 'CRAFTER-PFR-1',
+    });
+    await operation(acc.id, {
+      store: 'Wolt',
+      item: 'Service fee',
+      amount_minor: -500,
+      fiscal_receipt_id: 'WOLT-FEE-PFR-1',
+    });
+
+    const createdRes = await api('POST', '/api/v2/purchase-orders', {
+      provider: 'wolt',
+      provider_order_id: 'display-name-order-1',
+      order_date: '2026-11-01',
+      order_total_minor: 2000,
+      order_total_currency: 'RSD',
+      order_total_source: 'provider_document',
+      display_name: '  Custom Crafter Title  ',
+    });
+    expect(createdRes.status).toBe(201);
+    const createdBody = await createdRes.json() as {
+      order: { id: number; display_name: string | null; place: string | null; base_currency: string | null; posted_base_minor: number | null; revision: number };
+    };
+    expect(createdBody.order.display_name).toBe('Custom Crafter Title');
+
+    await api('POST', `/api/v2/purchase-orders/${createdBody.order.id}/components`, {
+      target_kind: 'pfr', component_type: 'goods', fiscal_receipt_id: 'CRAFTER-PFR-1',
+    });
+    await api('POST', `/api/v2/purchase-orders/${createdBody.order.id}/components`, {
+      target_kind: 'pfr', component_type: 'service_fee', fiscal_receipt_id: 'WOLT-FEE-PFR-1',
+    });
+
+    // Updating unrelated field preserves display_name
+    const notePatch = await api('PATCH', `/api/v2/purchase-orders/${createdBody.order.id}`, {
+      note: 'Delivery note',
+    });
+    expect(notePatch.status).toBe(200);
+    const noteBody = await notePatch.json() as {
+      order: {
+        display_name: string | null;
+        place: string | null;
+        base_currency: string | null;
+        posted_base_minor: number | null;
+        components: Array<{ base_minor?: number | null }>;
+      };
+    };
+    expect(noteBody.order.display_name).toBe('Custom Crafter Title');
+    expect(noteBody.order.place).toBe('CRAFTER Karaburma');
+    expect(noteBody.order.base_currency).toBe('USD');
+    expect(noteBody.order.posted_base_minor).toBe(20);
+    expect(noteBody.order.components.map((c) => c.base_minor)).toEqual([-15, -5]);
+
+    // Clearing display_name with null restores null while keeping derived place
+    const clearPatch = await api('PATCH', `/api/v2/purchase-orders/${createdBody.order.id}`, {
+      display_name: null,
+    });
+    expect(clearPatch.status).toBe(200);
+    const clearBody = await clearPatch.json() as { order: { display_name: string | null; place: string | null } };
+    expect(clearBody.order.display_name).toBeNull();
+    expect(clearBody.order.place).toBe('CRAFTER Karaburma');
+
+    // Overlong display_name rejected with 400
+    const badTitle = await api('PATCH', `/api/v2/purchase-orders/${createdBody.order.id}`, {
+      display_name: 'x'.repeat(121),
+    });
+    expect(badTitle.status).toBe(400);
   });
 });
 

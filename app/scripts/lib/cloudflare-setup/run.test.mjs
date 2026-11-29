@@ -889,20 +889,26 @@ describe('runSetup auth UX', () => {
 
 describe('runSetup Node and deps shepherding', () => {
   it('explains how to install or upgrade Node instead of failing silently', async () => {
-    await assert.rejects(
-      () =>
-        runSetup({
-          argv: ['--yes', '--name', 'cash-desk'],
-          cwd: '/tmp/app-v2-old-node',
-          isTTY: false,
-          env: { ...process.env, NODE_VERSION: '18.20.0' },
-          stdout: { write() {} },
-          stderr: { write() {} },
-          run: async () => ({ code: 0, stdout: '', stderr: '' }),
-          fs: memoryFs(),
-        }),
-      /https:\/\/nodejs\.org\//,
-    );
+    for (const unsupported of ['20.19.0', '22.12.0']) {
+      await assert.rejects(
+        () =>
+          runSetup({
+            argv: ['--yes', '--name', 'cash-desk'],
+            cwd: '/tmp/app-v2-old-node',
+            isTTY: false,
+            env: { ...process.env, NODE_VERSION: unsupported },
+            stdout: { write() {} },
+            stderr: { write() {} },
+            run: async () => ({ code: 0, stdout: '', stderr: '' }),
+            fs: memoryFs(),
+          }),
+        (err) => {
+          assert.match(err.message, /Node\.js 22\.13\+ is required/);
+          assert.match(err.message, /https:\/\/nodejs\.org\//);
+          return true;
+        },
+      );
+    }
   });
 
   it('fails closed on --yes when local Wrangler / node_modules is missing', async () => {

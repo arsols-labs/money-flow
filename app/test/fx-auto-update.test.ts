@@ -428,7 +428,7 @@ describe('MCP parity for fx_auto_update and fx_rates_refresh', () => {
 
   it('supports two-step MRTR, auto_confirm, read-only refusal, and write-only redaction for fx_rates_refresh', async () => {
     const denied = await callMcp('fx_rates_refresh', { idempotency_key: 'mcp-fx-refresh-ro' }, ['read']);
-    expect(denied.error.code).toBe(-32001);
+    expect(denied.error.code).toBe(-32302);
 
     await env.DB.prepare(
       `INSERT INTO fx_rates (code, rate_e9, updated_at) VALUES ('EUR', 1000000000, '2026-10-01T00:00:00Z')`,
@@ -441,7 +441,7 @@ describe('MCP parity for fx_auto_update and fx_rates_refresh', () => {
       ),
     );
 
-    const preview = await callMcp('fx_rates_refresh', { idempotency_key: 'mcp-fx-refresh-mrtr' });
+    const preview = await callMcp('fx_rates_refresh', { idempotency_key: 'mcp-fx-refresh-mrtr', auto_confirm: false });
     expect(preview.result.structuredContent.resultType).toBe('input_required');
     expect(preview.result.structuredContent.written).toBe(false);
     expect(preview.result.structuredContent.description).toContain('EUR');

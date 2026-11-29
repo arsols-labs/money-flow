@@ -9,11 +9,14 @@ import {
 import { Search, SlidersHorizontal, X, AlertTriangle, ChevronDown, RotateCcw } from 'lucide-react';
 import { api } from './api';
 import {
-  MetricCard, CardGrid, CollapsibleSection, BarRows, StatPair, IncomeExpenseBars, FxFooter,
+  MetricCard, CardGrid, CollapsibleSection, BoundedList, BarRows, StatPair, IncomeExpenseBars, FxFooter,
   SectionSkeleton,
 } from './components';
+import { buildAnalyticsBands } from './layoutBands';
 import PurchaseOrderCard from './PurchaseOrderCard';
-import { nestManualGroupsInReceiptList } from '../shared/receipt-groups';
+import { nestReceiptGroupsAndOrdersInReceiptList } from '../shared/receipt-feed';
+import { AiContextButtons, useAiActions } from './aiContext';
+import { generateUuid } from '../shared/uuid';
 import { useRefreshNonce } from './RefreshContext';
 import { loadRuntimeConfig, useRuntimeConfig } from './runtimeConfig';
 import { formatMinor, formatMajor, tryFractionDigits } from './money';
@@ -26,8 +29,6 @@ import {
   resetAnalyticsConfig,
   loadAnalyticsFilters,
   saveAnalyticsFilters,
-  resetAnalyticsFilters,
-  resolveAnalyticsBlockColumn,
   DEFAULT_ANALYTICS_FILTERS,
   ANALYTICS_BLOCK_DEFS,
 } from './analyticsLayout';
@@ -320,7 +321,7 @@ function TrendSection({
   const data = useMemo(
     () => (digits === null || rawPoints.length === 0) ? [] : rawPoints.map((p) => {
       const d = new Date(p.ts);
-      let tipLabel = '';
+      let tipLabel;
       if (granularity === 'week') {
         tipLabel = t('analytics.trend.weekOf', { date: trendLabel(p.ts, 'day', locale) });
       } else if (granularity === 'month') {
@@ -420,6 +421,7 @@ function TopItemsSection({
   onLimitChange = undefined,
   open = undefined,
   onToggle = undefined,
+  resetKey = '',
 }) {
   const { t } = useTranslation();
   const [internalKind, setInternalKind] = useState('expense');
@@ -452,6 +454,8 @@ function TopItemsSection({
 
   const limits = [10, 20, 50, 0];
   const hasNonDefaultFilter = effectiveKind !== 'expense' || limit !== 10;
+  const dataset = limit && limit > 0 ? currentItems.slice(0, limit) : currentItems;
+  const previewCount = 10;
 
   return (
     <CollapsibleSection
@@ -506,10 +510,21 @@ function TopItemsSection({
         ))}
       </div>
 
-      <BarRows
-        items={currentItems}
-        fmt={(v) => formatMinor(v, baseCurrency)}
-        limit={limit}
+      <BoundedList
+        items={dataset}
+        previewCount={previewCount}
+        mode="scroll"
+        resetKey={`${resetKey}|${effectiveKind}|${limit}`}
+        forceExpanded={dataset.length > previewCount && limit !== 10}
+        regionLabel={t('analytics.topItems.title')}
+        empty={<BarRows items={[]} fmt={(v) => formatMinor(v, baseCurrency)} />}
+        renderList={(visible) => (
+          <BarRows
+            items={visible}
+            fullItems={dataset}
+            fmt={(v) => formatMinor(v, baseCurrency)}
+          />
+        )}
       />
     </CollapsibleSection>
   );
@@ -517,7 +532,7 @@ function TopItemsSection({
 
 // ---------- receipts ----------
 
-function ReceiptCard({ receipt, baseCurrency }) {
+function ReceiptCard({ receipt, baseCurrency, onOpenChange = undefined }) {
   const { t, i18n } = useTranslation();
   const locale = intlLocale(i18n.resolvedLanguage || i18n.language);
   const [open, setOpen] = useState(false);
@@ -529,9 +544,17 @@ function ReceiptCard({ receipt, baseCurrency }) {
     ? `≈ ${formatMinor(receipt.receipt_total_base_minor, baseCurrency)}`
     : null;
 
+  const toggle = () => {
+    setOpen((v) => {
+      const next = !v;
+      onOpenChange?.(next);
+      return next;
+    });
+  };
+
   return (
     <div className="receipt">
-      <button type="button" className="receipt-head" onClick={() => setOpen((v) => !v)}>
+      <button type="button" className="receipt-head" onClick={toggle}>
         <div className="receipt-date">
           {d.toLocaleDateString(locale, { day: 'numeric', month: 'short', timeZone: 'UTC' })}
         </div>
@@ -569,44 +592,127 @@ function ReceiptCard({ receipt, baseCurrency }) {
               </div>
             );
           })}
+          <AiContextButtons
+            kind="fiscal_receipt"
+            testId="ai-action-receipt"
+            prompt="Review this Money Flow fiscal receipt and summarize key items or anomalies."
+            fields={{
+              store: receipt.merchant,
+              date: receipt.date,
+              total_minor: receipt.receipt_total_minor,
+              currency,
+              positions_count: receipt.positions_count,
+              fiscal_receipt_id: receipt.fiscal_receipt_id,
+            }}
+          />
         </div>
       )}
     </div>
   );
 }
 
+/**
+ * @param {{
+ *   receipts: any[],
+ *   receiptGroups: any[] | null,
+ *   purchaseOrders?: any[] | null,
+ *   baseCurrency: string,
+ *   onRename?: ((groupId: number, name: string | null) => Promise<void>) | null,
+ *   onRenameOrder?: ((orderId: number, name: string | null) => Promise<void>) | null,
+ *   resetKey?: string,
+ * }} props
+ */
 export function AnalyticsReceiptList({
   receipts,
   receiptGroups,
+  purchaseOrders = [],
   baseCurrency,
   onRename = null,
+  onRenameOrder = null,
+  resetKey = '',
 }) {
   const { t } = useTranslation();
-  if (receiptGroups == null) return <SectionSkeleton />;
+  const [openIds, setOpenIds] = useState(() => new Set());
+
+  useEffect(() => {
+    setOpenIds(new Set());
+  }, [resetKey]);
+
+  if (receiptGroups == null || purchaseOrders == null) return <SectionSkeleton />;
   if (receipts.length === 0) {
     return <div className="empty-state">{t('analytics.section.receiptsEmpty')}</div>;
   }
-  const feed = nestManualGroupsInReceiptList(receipts, receiptGroups);
+  const feed = nestReceiptGroupsAndOrdersInReceiptList(receipts, receiptGroups, purchaseOrders);
+  const trackReceiptOpen = (id, isOpen) => {
+    setOpenIds((prev) => {
+      const next = new Set(prev);
+      if (isOpen) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  };
+
   return (
-    <div className="receipt-list">
-      {feed.map((entry) => {
-        if (entry.kind === 'group') {
-          const item = entry.value;
-          return (
-            <PurchaseOrderCard
-              key={`manual-${item.group.id}`}
-              manualGroup={item.group}
-              nestedCards={item.nested}
-              onRename={onRename ? (name) => onRename(item.group.id, name) : null}
-              renderNested={(receipt) => (
-                <ReceiptCard key={receipt.id} receipt={receipt} baseCurrency={baseCurrency} />
-              )}
-            />
-          );
-        }
-        return <ReceiptCard key={entry.value.id} receipt={entry.value} baseCurrency={baseCurrency} />;
-      })}
-    </div>
+    <BoundedList
+      items={feed}
+      previewCount={5}
+      mode="scroll"
+      resetKey={resetKey}
+      forceScrollable={openIds.size > 0}
+      regionLabel={blockTitle(ANALYTICS_BLOCK_DEFS.receipts, t)}
+      renderList={(visibleFeed) => (
+        <div className="receipt-list">
+          {visibleFeed.map((entry) => {
+            if (entry.kind === 'order') {
+              const item = entry.value;
+              return (
+                <PurchaseOrderCard
+                  key={`order-${item.order.id}`}
+                  order={item.order}
+                  nestedCards={item.nested}
+                  onRename={onRenameOrder ? (name) => onRenameOrder(item.order.id, name) : null}
+                  renderNested={(receipt) => (
+                    <ReceiptCard
+                      key={receipt.id}
+                      receipt={receipt}
+                      baseCurrency={baseCurrency}
+                      onOpenChange={(isOpen) => trackReceiptOpen(receipt.id, isOpen)}
+                    />
+                  )}
+                />
+              );
+            }
+            if (entry.kind === 'group') {
+              const item = entry.value;
+              return (
+                <PurchaseOrderCard
+                  key={`manual-${item.group.id}`}
+                  manualGroup={item.group}
+                  nestedCards={item.nested}
+                  onRename={onRename ? (name) => onRename(item.group.id, name) : null}
+                  renderNested={(receipt) => (
+                    <ReceiptCard
+                      key={receipt.id}
+                      receipt={receipt}
+                      baseCurrency={baseCurrency}
+                      onOpenChange={(isOpen) => trackReceiptOpen(receipt.id, isOpen)}
+                    />
+                  )}
+                />
+              );
+            }
+            return (
+              <ReceiptCard
+                key={entry.value.id}
+                receipt={entry.value}
+                baseCurrency={baseCurrency}
+                onOpenChange={(isOpen) => trackReceiptOpen(entry.value.id, isOpen)}
+              />
+            );
+          })}
+        </div>
+      )}
+    />
   );
 }
 
@@ -634,6 +740,7 @@ function RecurringPlansSection({
   onSelectedSubcatChange = undefined,
   open = undefined,
   onToggle = undefined,
+  resetKey = '',
 }) {
   const { t, i18n } = useTranslation();
   const locale = intlLocale(i18n.resolvedLanguage || i18n.language);
@@ -904,117 +1011,124 @@ function RecurringPlansSection({
 
       <div className="analytics-body" style={{ marginTop: 14 }}>
         {view === 'categories' && (
-          <div className="recurring-categories-list">
-            {categoryGroups.length === 0 ? (
-              <div className="empty-state">{t('analytics.recurring.noMatch')}</div>
-            ) : (
-              categoryGroups.map((group) => {
-                const isOpen = openCats.has(group.category);
-                const hasRules = group.rules.length > 0;
-                const hasOps = group.operations.length > 0;
-                const badges = [];
-                if (group.planCount > 0) badges.push(t('analytics.recurring.rulesCount', { count: group.planCount }));
-                if (group.actualCount > 0) badges.push(t('analytics.recurring.chargesCount', { count: group.actualCount }));
+          <BoundedList
+            items={categoryGroups}
+            previewCount={5}
+            mode="scroll"
+            resetKey={`${resetKey}|${view}|${selectedCat}|${selectedSubcat}`}
+            forceScrollable={openCats.size > 0}
+            regionLabel={t('analytics.recurring.title')}
+            empty={<div className="empty-state">{t('analytics.recurring.noMatch')}</div>}
+            renderList={(visibleGroups) => (
+              <div className="recurring-categories-list">
+                {visibleGroups.map((group) => {
+                  const isOpen = openCats.has(group.category);
+                  const hasRules = group.rules.length > 0;
+                  const hasOps = group.operations.length > 0;
+                  const badges = [];
+                  if (group.planCount > 0) badges.push(t('analytics.recurring.rulesCount', { count: group.planCount }));
+                  if (group.actualCount > 0) badges.push(t('analytics.recurring.chargesCount', { count: group.actualCount }));
 
-                return (
-                  <div key={group.category} className={`recurring-card ${isOpen ? 'recurring-card--open' : ''}`}>
-                    <button
-                      type="button"
-                      className="recurring-card-head"
-                      onClick={() => toggleCategory(group.category)}
-                    >
-                      <div className="recurring-head-info">
-                        <span className="recurring-cat-name">{group.category}</span>
-                        {badges.length > 0 && (
-                          <span className="recurring-cat-badges">{badges.join(' · ')}</span>
-                        )}
-                      </div>
-                      <div className="recurring-head-amounts">
-                        {group.planMonthly !== 0 && (
-                          <span className="recurring-plan-amount">
-                            {formatMinor(Math.abs(group.planMonthly), baseCurrency)}{t('analytics.recurring.perMonth')}
-                          </span>
-                        )}
-                        {group.actualTotal !== 0 && (
-                          <span className="recurring-actual-amount">
-                            {t('analytics.recurring.actualAmount', { amount: formatMinor(group.actualTotal, baseCurrency) })}
-                          </span>
-                        )}
-                      </div>
-                      <ChevronDown size={16} className={`chev ${isOpen ? 'chev--open' : ''}`} />
-                    </button>
+                  return (
+                    <div key={group.category} className={`recurring-card ${isOpen ? 'recurring-card--open' : ''}`}>
+                      <button
+                        type="button"
+                        className="recurring-card-head"
+                        onClick={() => toggleCategory(group.category)}
+                      >
+                        <div className="recurring-head-info">
+                          <span className="recurring-cat-name">{group.category}</span>
+                          {badges.length > 0 && (
+                            <span className="recurring-cat-badges">{badges.join(' · ')}</span>
+                          )}
+                        </div>
+                        <div className="recurring-head-amounts">
+                          {group.planMonthly !== 0 && (
+                            <span className="recurring-plan-amount">
+                              {formatMinor(Math.abs(group.planMonthly), baseCurrency)}{t('analytics.recurring.perMonth')}
+                            </span>
+                          )}
+                          {group.actualTotal !== 0 && (
+                            <span className="recurring-actual-amount">
+                              {t('analytics.recurring.actualAmount', { amount: formatMinor(group.actualTotal, baseCurrency) })}
+                            </span>
+                          )}
+                        </div>
+                        <ChevronDown size={16} className={`chev ${isOpen ? 'chev--open' : ''}`} />
+                      </button>
 
-                    {isOpen && (
-                      <div className="recurring-card-body">
-                        {hasRules && (
-                          <div className="recurring-subblock">
-                            <div className="recurring-subblock-title">{t('analytics.recurring.rulesAndSubscriptions')}</div>
-                            <div className="recurring-sublist">
-                              {group.rules.map((rule) => {
-                                const freq = freqLabels[rule.frequency] || rule.frequency;
-                                const origStr = `${formatMinor(Math.abs(rule.amount_minor), rule.currency)} / ${freq.toLowerCase()}`;
-                                const isDiffCurrency = rule.currency !== baseCurrency;
-                                return (
-                                  <div key={`rule-${rule.id}`} className="recurring-subitem">
-                                    <div className="recurring-subitem-main">
-                                      <span className="recurring-item-title">{rule.title}</span>
-                                      <span className="recurring-item-badge">{freq}</span>
+                      {isOpen && (
+                        <div className="recurring-card-body">
+                          {hasRules && (
+                            <div className="recurring-subblock">
+                              <div className="recurring-subblock-title">{t('analytics.recurring.rulesAndSubscriptions')}</div>
+                              <div className="recurring-sublist">
+                                {group.rules.map((rule) => {
+                                  const freq = freqLabels[rule.frequency] || rule.frequency;
+                                  const origStr = `${formatMinor(Math.abs(rule.amount_minor), rule.currency)} / ${freq.toLowerCase()}`;
+                                  const isDiffCurrency = rule.currency !== baseCurrency;
+                                  return (
+                                    <div key={`rule-${rule.id}`} className="recurring-subitem">
+                                      <div className="recurring-subitem-main">
+                                        <span className="recurring-item-title">{rule.title}</span>
+                                        <span className="recurring-item-badge">{freq}</span>
+                                      </div>
+                                      <div className="recurring-subitem-val">
+                                        <span className="recurring-item-orig">{origStr}</span>
+                                        {isDiffCurrency && (
+                                          <span className="recurring-item-eq">
+                                            {t('analytics.recurring.monthlyEquivalent', { amount: formatMinor(Math.abs(rule.monthly_eq_minor), baseCurrency) })}
+                                          </span>
+                                        )}
+                                      </div>
                                     </div>
-                                    <div className="recurring-subitem-val">
-                                      <span className="recurring-item-orig">{origStr}</span>
-                                      {isDiffCurrency && (
-                                        <span className="recurring-item-eq">
-                                          {t('analytics.recurring.monthlyEquivalent', { amount: formatMinor(Math.abs(rule.monthly_eq_minor), baseCurrency) })}
-                                        </span>
-                                      )}
-                                    </div>
-                                  </div>
-                                );
-                              })}
+                                  );
+                                })}
+                              </div>
                             </div>
-                          </div>
-                        )}
+                          )}
 
-                        {hasOps && (
-                          <div className="recurring-subblock">
-                            <div className="recurring-subblock-title">{t('analytics.recurring.actualChargesInPeriod')}</div>
-                            <div className="recurring-sublist">
-                              {group.operations.map((op) => {
-                                const d = new Date(op.date);
-                                const dateStr = d.toLocaleDateString(locale, { day: 'numeric', month: 'short', timeZone: 'UTC' });
-                                const isDiffCurrency = op.account_currency !== baseCurrency;
-                                return (
-                                  <div key={`op-${op.id}`} className="recurring-subitem">
-                                    <div className="recurring-subitem-main">
-                                      <span className="recurring-item-title">{op.item}</span>
-                                      <span className="recurring-item-date">{dateStr}</span>
-                                      {op.subcategory && (
-                                        <span className="recurring-item-subcat">{op.subcategory}</span>
-                                      )}
-                                    </div>
-                                    <div className="recurring-subitem-val">
-                                      <span className="recurring-item-orig">
-                                        {formatMinor(Math.abs(op.amount_minor), op.account_currency)}
-                                      </span>
-                                      {isDiffCurrency && (
-                                        <span className="recurring-item-eq">
-                                          ≈ {formatMinor(Math.abs(op.converted_minor), baseCurrency)}
+                          {hasOps && (
+                            <div className="recurring-subblock">
+                              <div className="recurring-subblock-title">{t('analytics.recurring.actualChargesInPeriod')}</div>
+                              <div className="recurring-sublist">
+                                {group.operations.map((op) => {
+                                  const d = new Date(op.date);
+                                  const dateStr = d.toLocaleDateString(locale, { day: 'numeric', month: 'short', timeZone: 'UTC' });
+                                  const isDiffCurrency = op.account_currency !== baseCurrency;
+                                  return (
+                                    <div key={`op-${op.id}`} className="recurring-subitem">
+                                      <div className="recurring-subitem-main">
+                                        <span className="recurring-item-title">{op.item}</span>
+                                        <span className="recurring-item-date">{dateStr}</span>
+                                        {op.subcategory && (
+                                          <span className="recurring-item-subcat">{op.subcategory}</span>
+                                        )}
+                                      </div>
+                                      <div className="recurring-subitem-val">
+                                        <span className="recurring-item-orig">
+                                          {formatMinor(Math.abs(op.amount_minor), op.account_currency)}
                                         </span>
-                                      )}
+                                        {isDiffCurrency && (
+                                          <span className="recurring-item-eq">
+                                            ≈ {formatMinor(Math.abs(op.converted_minor), baseCurrency)}
+                                          </span>
+                                        )}
+                                      </div>
                                     </div>
-                                  </div>
-                                );
-                              })}
+                                  );
+                                })}
+                              </div>
                             </div>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             )}
-          </div>
+          />
         )}
 
         {view === 'daily' && (
@@ -1040,26 +1154,35 @@ function RecurringPlansSection({
             {dailyData.dailyRules.length > 0 && (
               <div className="recurring-subblock" style={{ marginTop: 14 }}>
                 <div className="recurring-subblock-title">{t('analytics.recurring.dailyRules')}</div>
-                <div className="recurring-sublist">
-                  {dailyData.dailyRules.map((rule) => (
-                    <div key={`daily-rule-${rule.id}`} className="recurring-subitem">
-                      <div className="recurring-subitem-main">
-                        <span className="recurring-item-title">{rule.title}</span>
-                        {rule.category && <span className="recurring-item-subcat">{rule.category}</span>}
-                      </div>
-                      <div className="recurring-subitem-val">
-                        <span className="recurring-item-orig">
-                          {formatMinor(Math.abs(rule.amount_minor), rule.currency)} {t('analytics.recurring.perDay')}
-                        </span>
-                        {rule.currency !== baseCurrency && (
-                          <span className="recurring-item-eq">
-                            {t('analytics.recurring.dailyEquivalent', { amount: formatMinor(Math.abs(rule.converted_amount_minor), baseCurrency) })}
-                          </span>
-                        )}
-                      </div>
+                <BoundedList
+                  items={dailyData.dailyRules}
+                  previewCount={5}
+                  mode="scroll"
+                  resetKey={`${resetKey}|daily|${selectedCat}`}
+                  regionLabel={t('analytics.recurring.dailyRules')}
+                  renderList={(visibleRules) => (
+                    <div className="recurring-sublist">
+                      {visibleRules.map((rule) => (
+                        <div key={`daily-rule-${rule.id}`} className="recurring-subitem">
+                          <div className="recurring-subitem-main">
+                            <span className="recurring-item-title">{rule.title}</span>
+                            {rule.category && <span className="recurring-item-subcat">{rule.category}</span>}
+                          </div>
+                          <div className="recurring-subitem-val">
+                            <span className="recurring-item-orig">
+                              {formatMinor(Math.abs(rule.amount_minor), rule.currency)} {t('analytics.recurring.perDay')}
+                            </span>
+                            {rule.currency !== baseCurrency && (
+                              <span className="recurring-item-eq">
+                                {t('analytics.recurring.dailyEquivalent', { amount: formatMinor(Math.abs(rule.converted_amount_minor), baseCurrency) })}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      ))}
                     </div>
-                  ))}
-                </div>
+                  )}
+                />
               </div>
             )}
           </div>
@@ -1103,7 +1226,9 @@ function RecurringPlansSection({
  *   recurringDetails?: any[],
  *   receipts?: any[],
  *   receiptGroups?: any[] | null,
+ *   purchaseOrders?: any[] | null,
  *   onRenameReceiptGroup?: ((groupId: number, name: string | null) => Promise<void>) | null,
+ *   onRenamePurchaseOrder?: ((orderId: number, name: string | null) => Promise<void>) | null,
  *   config?: any[],
  *   blockFilters?: any,
  *   onUpdateFilter?: (key: string, val: any) => void,
@@ -1127,7 +1252,9 @@ export function AnalyticsDashboard({
   recurringDetails = [],
   receipts = [],
   receiptGroups = [],
+  purchaseOrders = [],
   onRenameReceiptGroup = null,
+  onRenamePurchaseOrder = null,
   config = loadAnalyticsConfig(),
   blockFilters = DEFAULT_ANALYTICS_FILTERS,
   onUpdateFilter = () => {},
@@ -1139,7 +1266,23 @@ export function AnalyticsDashboard({
   onResetConfig = undefined,
 }) {
   const { t } = useTranslation();
+  const { canSendContext, canSendMessage } = useAiActions();
+  const showCategoryAiActions = canSendContext || canSendMessage;
   const visibleBlocks = config.filter((b) => b.visible);
+
+  const filterResetKey = useMemo(() => JSON.stringify([
+    blockFilters?.period ?? 'd30',
+    blockFilters?.q ?? '',
+    [...activeCats].sort(),
+    [...activeMerchants].sort(),
+    ...(blockFilters?.accounts || []),
+    ...(blockFilters?.currencies || []),
+  ]), [blockFilters?.period, blockFilters?.q, blockFilters?.accounts, blockFilters?.currencies, activeCats, activeMerchants]);
+
+  const bands = useMemo(
+    () => buildAnalyticsBands(visibleBlocks, ANALYTICS_BLOCK_DEFS),
+    [visibleBlocks],
+  );
 
   if (visibleBlocks.length === 0) {
     return (
@@ -1163,22 +1306,12 @@ export function AnalyticsDashboard({
     );
   }
 
-  const hasLeft = visibleBlocks.some((b) => resolveAnalyticsBlockColumn(b) === 'left');
-  const hasRight = visibleBlocks.some((b) => resolveAnalyticsBlockColumn(b) === 'right');
-
-  let colModifier = '';
-  if (hasLeft && !hasRight) colModifier = ' analytics-dashboard--only-left';
-  else if (!hasLeft && hasRight) colModifier = ' analytics-dashboard--only-right';
-
   const renderBlock = (blockId, column) => {
-    const orderIndex = visibleBlocks.findIndex((b) => b.id === blockId);
-    const orderStyle = orderIndex >= 0 ? { order: orderIndex } : undefined;
-
     switch (blockId) {
       case 'metrics':
         if (!stats) return null;
         return (
-          <div key="metrics" className={`analytics-block analytics-block--metrics analytics-block--col-${column}`} style={orderStyle}>
+          <div key="metrics" className={`analytics-block analytics-block--metrics analytics-block--col-${column}`}>
             <CardGrid>
               <MetricCard
                 label={t('analytics.metrics.spent')}
@@ -1206,7 +1339,7 @@ export function AnalyticsDashboard({
 
       case 'trend':
         return (
-          <div key="trend" className={`analytics-block analytics-block--trend analytics-block--col-${column}`} style={orderStyle}>
+          <div key="trend" className={`analytics-block analytics-block--trend analytics-block--col-${column}`}>
             <TrendSection
               series={data?.series}
               baseCurrency={baseCurrency}
@@ -1218,7 +1351,7 @@ export function AnalyticsDashboard({
 
       case 'top_items':
         return (
-          <div key="top_items" className={`analytics-block analytics-block--top-items analytics-block--col-${column}`} style={orderStyle}>
+          <div key="top_items" className={`analytics-block analytics-block--top-items analytics-block--col-${column}`}>
             <TopItemsSection
               topItems={data?.top_items}
               baseCurrency={baseCurrency}
@@ -1228,13 +1361,18 @@ export function AnalyticsDashboard({
               onLimitChange={(l) => onUpdateFilter('topItemsLimit', l)}
               open={blockFilters.topItemsOpen ?? true}
               onToggle={(nextOpen) => onUpdateFilter('topItemsOpen', nextOpen)}
+              resetKey={filterResetKey}
             />
           </div>
         );
 
-      case 'categories':
+      case 'categories': {
+        const categoryItems = categories.map((c) => ({
+          ...c,
+          sub: c.receipts_count ? `${c.receipts_count} ${t('plural.receipt', { count: c.receipts_count })}` : undefined,
+        }));
         return (
-          <div key="categories" className={`analytics-block analytics-block--categories analytics-block--col-${column}`} style={orderStyle}>
+          <div key="categories" className={`analytics-block analytics-block--categories analytics-block--col-${column}`}>
             <CollapsibleSection
               title={blockTitle(ANALYTICS_BLOCK_DEFS.categories, t)}
               subtitle={t('analytics.section.rowToFilter')}
@@ -1242,22 +1380,47 @@ export function AnalyticsDashboard({
               open={blockFilters.categoriesOpen ?? true}
               onToggle={(nextOpen) => onUpdateFilter('categoriesOpen', nextOpen)}
             >
-              <BarRows
-                items={categories.map((c) => ({
-                  ...c,
-                  sub: c.receipts_count ? `${c.receipts_count} ${t('plural.receipt', { count: c.receipts_count })}` : undefined,
-                }))}
-                fmt={(v) => formatMinor(v, baseCurrency)}
-                onClickRow={onCategoryClick}
-                activeSet={activeCats}
+              <BoundedList
+                items={categoryItems}
+                previewCount={8}
+                mode="scroll"
+                resetKey={filterResetKey}
+                regionLabel={blockTitle(ANALYTICS_BLOCK_DEFS.categories, t)}
+                empty={<BarRows items={[]} fmt={(v) => formatMinor(v, baseCurrency)} />}
+                renderList={(visible) => (
+                  <BarRows
+                    items={visible}
+                    fullItems={categoryItems}
+                    fmt={(v) => formatMinor(v, baseCurrency)}
+                    onClickRow={onCategoryClick}
+                    activeSet={activeCats}
+                    renderRowAction={showCategoryAiActions
+                      ? (item) => (
+                        <AiContextButtons
+                          compact
+                          kind="analytics_category"
+                          testId="ai-action-category"
+                          prompt="Analyze spending in this Money Flow category and highlight notable patterns."
+                          fields={{
+                            category: item.label,
+                            total_minor: item.value_minor ?? item.value ?? 0,
+                            currency: baseCurrency,
+                            receipts_count: item.receipts_count ?? 0,
+                          }}
+                        />
+                      )
+                      : null}
+                  />
+                )}
               />
             </CollapsibleSection>
           </div>
         );
+      }
 
       case 'subcategories':
         return (
-          <div key="subcategories" className={`analytics-block analytics-block--subcategories analytics-block--col-${column}`} style={orderStyle}>
+          <div key="subcategories" className={`analytics-block analytics-block--subcategories analytics-block--col-${column}`}>
             <CollapsibleSection
               title={blockTitle(ANALYTICS_BLOCK_DEFS.subcategories, t)}
               subtitle={`${subcategories.length} ${t('plural.row', { count: subcategories.length })}`}
@@ -1265,18 +1428,32 @@ export function AnalyticsDashboard({
               open={blockFilters.subcategoriesOpen ?? true}
               onToggle={(nextOpen) => onUpdateFilter('subcategoriesOpen', nextOpen)}
             >
-              <BarRows
+              <BoundedList
                 items={subcategories}
-                fmt={(v) => formatMinor(v, baseCurrency)}
-                limit={14}
+                previewCount={8}
+                mode="scroll"
+                resetKey={filterResetKey}
+                regionLabel={blockTitle(ANALYTICS_BLOCK_DEFS.subcategories, t)}
+                empty={<BarRows items={[]} fmt={(v) => formatMinor(v, baseCurrency)} />}
+                renderList={(visible) => (
+                  <BarRows
+                    items={visible}
+                    fullItems={subcategories}
+                    fmt={(v) => formatMinor(v, baseCurrency)}
+                  />
+                )}
               />
             </CollapsibleSection>
           </div>
         );
 
-      case 'merchants':
+      case 'merchants': {
+        const merchantItems = merchants.map((m) => ({
+          ...m,
+          sub: m.receipts_count ? `${m.receipts_count} ${t('plural.receipt', { count: m.receipts_count })}` : undefined,
+        }));
         return (
-          <div key="merchants" className={`analytics-block analytics-block--merchants analytics-block--col-${column}`} style={orderStyle}>
+          <div key="merchants" className={`analytics-block analytics-block--merchants analytics-block--col-${column}`}>
             <CollapsibleSection
               title={blockTitle(ANALYTICS_BLOCK_DEFS.merchants, t)}
               subtitle={t('analytics.section.rowToFilter')}
@@ -1284,22 +1461,31 @@ export function AnalyticsDashboard({
               open={blockFilters.merchantsOpen ?? true}
               onToggle={(nextOpen) => onUpdateFilter('merchantsOpen', nextOpen)}
             >
-              <BarRows
-                items={merchants.map((m) => ({
-                  ...m,
-                  sub: m.receipts_count ? `${m.receipts_count} ${t('plural.receipt', { count: m.receipts_count })}` : undefined,
-                }))}
-                fmt={(v) => formatMinor(v, baseCurrency)}
-                onClickRow={onMerchantClick}
-                activeSet={activeMerchants}
+              <BoundedList
+                items={merchantItems}
+                previewCount={8}
+                mode="scroll"
+                resetKey={filterResetKey}
+                regionLabel={blockTitle(ANALYTICS_BLOCK_DEFS.merchants, t)}
+                empty={<BarRows items={[]} fmt={(v) => formatMinor(v, baseCurrency)} />}
+                renderList={(visible) => (
+                  <BarRows
+                    items={visible}
+                    fullItems={merchantItems}
+                    fmt={(v) => formatMinor(v, baseCurrency)}
+                    onClickRow={onMerchantClick}
+                    activeSet={activeMerchants}
+                  />
+                )}
               />
             </CollapsibleSection>
           </div>
         );
+      }
 
       case 'recurring':
         return (
-          <div key="recurring" className={`analytics-block analytics-block--recurring analytics-block--col-${column}`} style={orderStyle}>
+          <div key="recurring" className={`analytics-block analytics-block--recurring analytics-block--col-${column}`}>
             <RecurringPlansSection
               plans={data?.plans}
               recurringDetails={recurringDetails}
@@ -1313,13 +1499,14 @@ export function AnalyticsDashboard({
               onSelectedSubcatChange={(sc) => onUpdateFilter('recurringSubcat', sc)}
               open={blockFilters.recurringOpen ?? true}
               onToggle={(nextOpen) => onUpdateFilter('recurringOpen', nextOpen)}
+              resetKey={filterResetKey}
             />
           </div>
         );
 
       case 'receipts':
         return (
-          <div key="receipts" className={`analytics-block analytics-block--receipts analytics-block--col-${column}`} style={orderStyle}>
+          <div key="receipts" className={`analytics-block analytics-block--receipts analytics-block--col-${column}`}>
             <CollapsibleSection
               title={blockTitle(ANALYTICS_BLOCK_DEFS.receipts, t)}
               subtitle={`${receipts.length} ${t('plural.receipt', { count: receipts.length })}`}
@@ -1330,8 +1517,11 @@ export function AnalyticsDashboard({
               <AnalyticsReceiptList
                 receipts={receipts}
                 receiptGroups={receiptGroups}
+                purchaseOrders={purchaseOrders}
                 baseCurrency={baseCurrency}
                 onRename={onRenameReceiptGroup}
+                onRenameOrder={onRenamePurchaseOrder}
+                resetKey={filterResetKey}
               />
             </CollapsibleSection>
           </div>
@@ -1339,7 +1529,7 @@ export function AnalyticsDashboard({
 
       case 'fx_rates':
         return (
-          <div key="fx_rates" className={`analytics-block analytics-block--fx analytics-block--col-${column}`} style={orderStyle}>
+          <div key="fx_rates" className={`analytics-block analytics-block--fx analytics-block--col-${column}`}>
             <FxFooter rates={fxRates} baseCurrency={baseCurrency} />
           </div>
         );
@@ -1351,8 +1541,22 @@ export function AnalyticsDashboard({
 
   return (
     <>
-      <div className={`analytics-dashboard${colModifier}`}>
-        {visibleBlocks.map((b) => renderBlock(b.id, resolveAnalyticsBlockColumn(b)))}
+      <div className="analytics-dashboard">
+        {bands.map((band, idx) => {
+          if (band.type === 'full') {
+            return (
+              <div key={`band-${band.block.id}`} className="analytics-band analytics-band--full">
+                {renderBlock(band.block.id, 'full')}
+              </div>
+            );
+          }
+          return (
+            <div key={`band-row-${idx}`} className="analytics-band analytics-band--row">
+              {band.left && renderBlock(band.left.id, 'left')}
+              {band.right && renderBlock(band.right.id, 'right')}
+            </div>
+          );
+        })}
       </div>
       {onOpenSettings && (
         <div className="analytics-customize-footer">
@@ -1395,10 +1599,11 @@ export default function Analytics({ isCustomizing: externalCustomizing = false, 
 
   const [debouncedQ, setDebouncedQ] = useState(analyticsFilters.q);
   const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [_loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [fxRates, setFxRates] = useState([]);
   const [receiptGroups, setReceiptGroups] = useState(null);
+  const [purchaseOrders, setPurchaseOrders] = useState(null);
   const renameKeys = useRef(new Map());
 
   useEffect(() => {
@@ -1414,13 +1619,22 @@ export default function Analytics({ isCustomizing: externalCustomizing = false, 
 
   useEffect(() => {
     let cancelled = false;
-    api.listReceiptGroups()
-      .then((res) => {
-        if (!cancelled) setReceiptGroups(res.groups ?? []);
-      })
-      .catch(() => {
-        if (!cancelled) setReceiptGroups((current) => current ?? []);
-      });
+    Promise.allSettled([
+      api.listReceiptGroups(),
+      api.listPurchaseOrders(),
+    ]).then(([groupsRes, ordersRes]) => {
+      if (cancelled) return;
+      if (groupsRes.status === 'fulfilled') {
+        setReceiptGroups(groupsRes.value?.groups ?? []);
+      } else {
+        setReceiptGroups((current) => current ?? []);
+      }
+      if (ordersRes.status === 'fulfilled') {
+        setPurchaseOrders(ordersRes.value?.orders ?? []);
+      } else {
+        setPurchaseOrders((current) => current ?? []);
+      }
+    });
     return () => {
       cancelled = true;
     };
@@ -1428,7 +1642,7 @@ export default function Analytics({ isCustomizing: externalCustomizing = false, 
 
   const renameReceiptGroup = useCallback(async (groupId, name) => {
     const actionKey = `rename:${groupId}:${name ?? ''}`;
-    const idempotencyKey = renameKeys.current.get(actionKey) || crypto.randomUUID();
+    const idempotencyKey = renameKeys.current.get(actionKey) || generateUuid();
     renameKeys.current.set(actionKey, idempotencyKey);
     try {
       await api.renameReceiptGroup(groupId, { name, idempotency_key: idempotencyKey });
@@ -1441,6 +1655,12 @@ export default function Analytics({ isCustomizing: externalCustomizing = false, 
       }
       throw err;
     }
+  }, []);
+
+  const renamePurchaseOrder = useCallback(async (orderId, displayName) => {
+    await api.updatePurchaseOrder(orderId, { display_name: displayName });
+    const res = await api.listPurchaseOrders();
+    setPurchaseOrders(res.orders ?? []);
   }, []);
 
   const handleConfigChange = useCallback((nextConfig) => {
@@ -1602,7 +1822,9 @@ export default function Analytics({ isCustomizing: externalCustomizing = false, 
           recurringDetails={recurringDetails}
           receipts={receipts}
           receiptGroups={receiptGroups}
+          purchaseOrders={purchaseOrders}
           onRenameReceiptGroup={renameReceiptGroup}
+          onRenamePurchaseOrder={renamePurchaseOrder}
           config={analyticsConfig}
           blockFilters={analyticsFilters}
           onUpdateFilter={handleUpdateBlockFilter}

@@ -16,6 +16,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next';
 import { Plus, Trash2, ChevronDown, ChevronRight, RotateCcw } from 'lucide-react';
 import { api } from './api';
+import { confirmAction } from './confirmDialog';
 import { SectionSkeleton,  DataSection, useLoadWhenExpanded  } from './components';
 import { useRefreshNonce } from './RefreshContext';
 import { formatMinor, minorToInputString, parseAmountToMinor } from './money';
@@ -859,18 +860,35 @@ export default function OperationsSection({
   const [status, setStatus] = useState('loading'); // loading | ready | error
   const [loadError, setLoadError] = useState(null);
   const [operations, setOperations] = useState([]);
+  const [serverPagination, setServerPagination] = useState(null);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [expandedId, setExpandedId] = useState(null);
   const [showNew, setShowNew] = useState(false);
   // Pagination: 10 latest by default; a limit select of
-  // 10/20/50/100/all; "Show more" adds 10 to what is visible.
+  // 10/20/50/100/all; "Show more" fetches and appends the next page from the server.
   const [internalLimit, setInternalLimit] = useState(10);
   const limit = propLimit !== undefined ? propLimit : internalLimit;
-  const [visibleCount, setVisibleCount] = useState(limit === 'all' ? Number.MAX_SAFE_INTEGER : (typeof limit === 'number' ? limit : 10));
+  const pageSize = limit === 'all' ? null : (typeof limit === 'number' ? limit : 10);
+  const [visibleCount, setVisibleCount] = useState(pageSize ?? Number.MAX_SAFE_INTEGER);
   const [actionError, setActionError] = useState(null);
+  const [debouncedSearch, setDebouncedSearch] = useState(search);
+  const requestIdRef = useRef(0);
 
   useEffect(() => {
-    setVisibleCount(limit === 'all' ? Number.MAX_SAFE_INTEGER : (typeof limit === 'number' ? limit : 10));
-  }, [limit]);
+    const trimmed = search.trim();
+    if (!trimmed) {
+      setDebouncedSearch(search);
+      return undefined;
+    }
+    const handle = setTimeout(() => {
+      setDebouncedSearch(search);
+    }, 200);
+    return () => clearTimeout(handle);
+  }, [search]);
+
+  useEffect(() => {
+    setVisibleCount(pageSize ?? Number.MAX_SAFE_INTEGER);
+  }, [pageSize]);
 
   // Reset the visible count when the limit changes, so "all" opens the list at once
   // and going back to 10 does not leave the old 50 on screen.
@@ -880,28 +898,23 @@ export default function OperationsSection({
     setVisibleCount(n === 'all' ? Number.MAX_SAFE_INTEGER : n);
   };
 
-  // The list to display:
-  // 1) a search filter (item/store/category/account) — client-side over
-  //    the list already loaded;
-  // 2) grouping of transfer_out/transfer_in pairs into one transfer card;
-  // 3) pagination over the grouped list.
-  const matchesSearch = (op) => {
+  // Keep transfer_out/transfer_in pairs together when filtering or grouping.
+  const matchesSearch = useCallback((op) => {
     const q = search.trim().toLowerCase();
     if (!q) return true;
     const acc = findAccount(accounts, op.account_id);
     const hay = [op.item, op.store, op.category, op.subcategory, op.comment, op.receipt_url, op.fiscal_receipt_id, acc?.name].filter(Boolean).join(' ').toLowerCase();
     return hay.includes(q);
-  };
+  }, [search, accounts]);
 
   const displayList = useMemo(() => {
-    const filtered = operations.filter(matchesSearch);
     // Group transfers: transfer_id is the same for the debit and the credit.
     const items = [];
     const seen = new Set();
-    for (const op of filtered) {
+    for (const op of operations) {
       if (op.transfer_id && !seen.has(op.transfer_id)) {
         seen.add(op.transfer_id);
-        const pair = filtered.filter((o) => o.transfer_id === op.transfer_id);
+        const pair = operations.filter((o) => o.transfer_id === op.transfer_id);
         const out = pair.find((o) => o.kind === 'transfer_out') ?? pair[0];
         const inn = pair.find((o) => o.kind === 'transfer_in') ?? pair[1];
         items.push({ type: 'transfer', transferId: op.transfer_id, out, inn });
@@ -909,24 +922,66 @@ export default function OperationsSection({
         items.push({ type: 'op', op });
       }
     }
-    return items;
-  }, [operations, search, accounts]);
+    const q = search.trim();
+    const needsClientFilter = q !== '' && (serverPagination === null || q !== debouncedSearch.trim());
+    if (!needsClientFilter) return items;
+    return items.filter((entry) => {
+      const rows = entry.type === 'transfer' ? [entry.out, entry.inn].filter(Boolean) : [entry.op];
+      return rows.some(matchesSearch);
+    });
+  }, [operations, search, debouncedSearch, serverPagination, matchesSearch]);
 
-  const visible = displayList.slice(0, visibleCount);
-  const hidden = displayList.length - visible.length;
+  const loadedLogicalCountRef = useRef(0);
+  loadedLogicalCountRef.current = displayList.length;
 
-  const load = useCallback(async () => {
-    setStatus('loading');
-    setLoadError(null);
+  const isServerPaginated = serverPagination !== null;
+  const visible = isServerPaginated ? displayList : displayList.slice(0, visibleCount);
+  const totalCount = isServerPaginated ? serverPagination.total : displayList.length;
+  const hidden = isServerPaginated
+    ? Math.max(0, serverPagination.total - displayList.length)
+    : Math.max(0, displayList.length - visible.length);
+  const canShowMore = isServerPaginated
+    ? (pageSize !== null && (serverPagination.hasMore || hidden > 0))
+    : (pageSize !== null && hidden > 0);
+  const canCollapse = pageSize !== null && visible.length > pageSize;
+
+  const buildQuery = useCallback((customLimit, offset = 0) => {
+    const qTrim = debouncedSearch.trim();
+    return {
+      ...(customLimit !== null && customLimit !== undefined ? { limit: customLimit, offset } : {}),
+      ...(qTrim ? { q: qTrim } : {}),
+    };
+  }, [debouncedSearch]);
+
+  const applyServerResponse = useCallback((res) => {
+    const rows = res?.operations ?? [];
+    setOperations(rows);
+    if (typeof res?.total === 'number') {
+      setServerPagination({ total: res.total, hasMore: Boolean(res.has_more) });
+    } else {
+      setServerPagination(null);
+    }
+  }, []);
+
+  const load = useCallback(async (quiet = false) => {
+    const reqId = ++requestIdRef.current;
+    if (!quiet) {
+      setStatus('loading');
+      setLoadError(null);
+    }
     try {
-      const res = await api.listOperations();
-      setOperations(res.operations);
+      const res = await api.listOperations(buildQuery(pageSize, 0));
+      if (reqId !== requestIdRef.current) return;
+      applyServerResponse(res);
       setStatus('ready');
     } catch (err) {
-      setLoadError(err.message || t('data.operations.loadFailed'));
-      setStatus('error');
+      if (reqId !== requestIdRef.current) return;
+      if (!quiet) {
+        setLoadError(err.message || t('data.operations.loadFailed'));
+        setStatus('error');
+      }
     }
-  }, [t]);
+  }, [t, buildQuery, pageSize, applyServerResponse]);
 
   useLoadWhenExpanded(expanded, load, refreshNonce);
 
@@ -938,27 +993,93 @@ export default function OperationsSection({
   useEffect(() => {
     if (status === 'ready' || status === 'error') loadedRef.current = true;
   }, [status]);
+
+  const queryKey = `${pageSize ?? 'all'}|${debouncedSearch.trim()}`;
+  const prevQueryKeyRef = useRef(queryKey);
+  useEffect(() => {
+    if (prevQueryKeyRef.current === queryKey) return;
+    prevQueryKeyRef.current = queryKey;
+    if (!loadedRef.current) return;
+    load(true);
+  }, [queryKey, load]);
+
   useEffect(() => {
     if (!factsRevision || !loadedRef.current) return;
     let cancelled = false;
-    api.listOperations().then((res) => {
-      if (!cancelled) setOperations(res.operations);
+    const reqId = ++requestIdRef.current;
+    const keepLimit = pageSize === null
+      ? null
+      : Math.min(500, Math.max(pageSize, loadedLogicalCountRef.current));
+    api.listOperations(buildQuery(keepLimit, 0)).then((res) => {
+      if (!cancelled && reqId === requestIdRef.current) applyServerResponse(res);
     }).catch(() => {
       // A list already on screen is better left as it is than wiped by an error
       // from a neighboring block.
     });
     return () => { cancelled = true; };
-  }, [factsRevision]);
+  }, [factsRevision, pageSize, buildQuery, applyServerResponse]);
+
+  const handleShowMore = useCallback(async () => {
+    if (!isServerPaginated) {
+      setVisibleCount((c) => c + (pageSize ?? 10));
+      return;
+    }
+    if (loadingMore || pageSize === null) return;
+    const reqId = requestIdRef.current;
+    setLoadingMore(true);
+    try {
+      const res = await api.listOperations(buildQuery(pageSize, displayList.length));
+      if (reqId !== requestIdRef.current) return;
+      const incoming = res?.operations ?? [];
+      setOperations((prev) => {
+        const seenIds = new Set(prev.map((o) => o.id));
+        return [...prev, ...incoming.filter((o) => !seenIds.has(o.id))];
+      });
+      if (typeof res?.total === 'number') {
+        setServerPagination({ total: res.total, hasMore: Boolean(res.has_more) });
+      }
+    } catch (err) {
+      if (reqId === requestIdRef.current) {
+        setActionError(err.message || t('common.actionFailed'));
+      }
+    } finally {
+      if (reqId === requestIdRef.current) setLoadingMore(false);
+    }
+  }, [isServerPaginated, loadingMore, pageSize, buildQuery, displayList.length, t]);
+
+  const handleCollapse = useCallback(() => {
+    if (pageSize === null) return;
+    if (!isServerPaginated) {
+      setVisibleCount(pageSize);
+      return;
+    }
+    const firstEntries = displayList.slice(0, pageSize);
+    const keepIds = new Set();
+    for (const entry of firstEntries) {
+      if (entry.type === 'transfer') {
+        if (entry.out) keepIds.add(entry.out.id);
+        if (entry.inn) keepIds.add(entry.inn.id);
+      } else if (entry.op) {
+        keepIds.add(entry.op.id);
+      }
+    }
+    setOperations((prev) => prev.filter((o) => keepIds.has(o.id)));
+    setServerPagination((prev) => (prev ? { ...prev, hasMore: pageSize < prev.total } : null));
+  }, [pageSize, isServerPaginated, displayList]);
 
   // Accounts are re-read after every action, and this is not over-caution: their
   // balances have just changed on the server. Without it the form would show
   // a future balance from a stale value, and the account row above would show the old amount.
   const refresh = useCallback(async () => {
-    const res = await api.listOperations();
-    setOperations(res.operations);
+    const reqId = ++requestIdRef.current;
+    const keepLimit = pageSize === null
+      ? null
+      : Math.min(500, Math.max(pageSize, loadedLogicalCountRef.current));
+    const res = await api.listOperations(buildQuery(keepLimit, 0));
+    if (reqId === requestIdRef.current) applyServerResponse(res);
     setActionError(null);
     await refreshAccounts();
-  }, [refreshAccounts]);
+  }, [refreshAccounts, pageSize, buildQuery, applyServerResponse]);
 
   // A chain of edits to one row — the same approach and the same reason as planned items:
   // parallel PATCHes would apply in an unpredictable order, and here that is
@@ -981,7 +1102,7 @@ export default function OperationsSection({
 
   const handleCreate = (payload) => serialize(async () => {
     if (payload.isTransfer) {
-      const { isTransfer, ...transferPayload } = payload;
+      const { isTransfer: _isTransfer, ...transferPayload } = payload;
       await api.createTransfer(transferPayload);
     } else {
       await api.createOperation(payload);
@@ -1010,7 +1131,7 @@ export default function OperationsSection({
     const msg = isTransfer
       ? t('data.operations.deleteTransferConfirm')
       : t('data.operations.deleteConfirm', { item: operation.item });
-    if (!window.confirm(msg)) return;
+    if (!confirmAction(msg)) return;
     return runAction(() => serialize(async () => {
       if (isTransfer) {
         await api.deleteTransfer(operation.transfer_id);
@@ -1074,7 +1195,7 @@ export default function OperationsSection({
           )}
 
           {showNew && !noAccounts && (
-            <div className="ops-new-inline">
+            <div className={displayList.length > 0 ? 'ops-new-inline' : 'ops-new-standalone'}>
               <OperationForm
                 accounts={accounts}
                 submitLabel={t('common.create')}
@@ -1084,7 +1205,7 @@ export default function OperationsSection({
             </div>
           )}
 
-          {operations.length === 0 && !showNew && (
+          {operations.length === 0 && !search.trim() && !showNew && (
             <div className="data-empty">
               <p>{t('data.operations.empty')}</p>
               {!noAccounts && (
@@ -1120,7 +1241,7 @@ export default function OperationsSection({
                       </button>
                     )}
                   </label>
-                  <span className="ops-count">{t('data.operations.recordCount', { count: displayList.length, unit: t('plural.record', { count: displayList.length }) })}</span>
+                  <span className="ops-count">{t('data.operations.recordCount', { count: totalCount, unit: t('plural.record', { count: totalCount }) })}</span>
                 </div>
 
                 <ul className="data-list">
@@ -1156,10 +1277,19 @@ export default function OperationsSection({
                   ))}
                 </ul>
 
-                {hidden > 0 && limit !== 'all' && (
-                  <button type="button" className="link-btn" onClick={() => setVisibleCount((c) => c + 10)}>
-                    {t('common.showMore', { count: hidden })}
-                  </button>
+                {(canShowMore || canCollapse) && (
+                  <div className="bounded-list-footer">
+                    {canShowMore && (
+                      <button type="button" className="link-btn" disabled={loadingMore} onClick={handleShowMore}>
+                        {hidden > 0 ? t('common.showMore', { count: hidden }) : t('common.loadingPlaceholder')}
+                      </button>
+                    )}
+                    {canCollapse && (
+                      <button type="button" className="link-btn" onClick={handleCollapse}>
+                        {t('common.collapseTo', { limit: pageSize })}
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
 
@@ -1225,7 +1355,7 @@ export default function OperationsSection({
             </div>
           )}
 
-          {displayList.length === 0 && operations.length > 0 && (
+          {displayList.length === 0 && (operations.length > 0 || search.trim()) && (
             <p className="data-hint">{t('data.searchNoResults', { query: search })}</p>
           )}
           </>

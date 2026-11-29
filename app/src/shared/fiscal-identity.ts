@@ -45,7 +45,7 @@ function hostMatchesFormat(hostname: string, format: FiscalFormatPayload): boole
   return false;
 }
 
-function findFiscalIdInText(text: string | null | undefined, format: FiscalFormatPayload): string | null {
+export function findFiscalIdInText(text: string | null | undefined, format: FiscalFormatPayload): string | null {
   if (!text || !format.pfr_in_text_pattern) return null;
   const regex = compileBoundedRegex(format.pfr_in_text_pattern, 'u');
   if (!regex) return null;

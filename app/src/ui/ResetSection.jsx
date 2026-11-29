@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { AlertCircle, AlertTriangle, RotateCcw, X } from 'lucide-react';
 import { api } from './api';
 import { useRefresh } from './RefreshContext';
+import { useRouter } from './router';
 
 export const RESET_CONFIRM_PHRASE = 'RESET';
 
@@ -78,12 +79,13 @@ export default function ResetSection() {
   const [message, setMessage] = useState(null);
   const [error, setError] = useState(null);
 
+  const { hash } = useRouter();
+
   useEffect(() => {
-    const hash = typeof window !== 'undefined' ? window.location.hash : '';
     if (hash === '#/data/reset') {
       document.getElementById('reset')?.scrollIntoView({ block: 'start' });
     }
-  }, []);
+  }, [hash]);
 
   const close = () => {
     if (busy) return;

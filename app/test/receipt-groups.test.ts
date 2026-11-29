@@ -11,6 +11,8 @@ import {
   type ReceiptGroup,
   type ReceiptIdentityOperation,
 } from '../src/shared/receipt-groups';
+import type { ProjectedOrder } from '../src/shared/purchase-orders';
+import { nestReceiptGroupsAndOrdersInReceiptList } from '../src/shared/receipt-feed';
 
 import {
   makeTestResolvedRuleEntry,
@@ -393,5 +395,130 @@ describe('receipt group rename target and analytics nesting', () => {
     const splitPiece = grouped.value.nested[1];
     expect(splitPiece?.lines.map((line) => line.id)).toEqual([7]);
     expect(splitPiece?.receipt_total_minor).toBe(200);
+  });
+
+  it('nests BOTH provider purchase orders (including op: adjustments) and manual groups in Analytics without duplicating or losing lines', () => {
+    const providerOpCard = {
+      id: 'receipt_PERSU-1',
+      date: '2026-11-24',
+      store: 'PerSu Market',
+      merchant: 'PerSu Market',
+      receipt_total_minor: 383388,
+      receipt_total_base_minor: 3560,
+      positions_count: 1,
+      lines: [{ id: 101, amount_minor: -383388, converted_minor: -3560 }],
+    };
+    const providerAdjCard = {
+      id: 'manual_2026-11-24_1_PerSu Market',
+      date: '2026-11-24',
+      store: 'PerSu Market',
+      merchant: 'PerSu Market',
+      receipt_total_minor: 2502,
+      receipt_total_base_minor: 23,
+      positions_count: 1,
+      lines: [{ id: 102, amount_minor: -2502, converted_minor: -23 }],
+    };
+    const manualMemberCard = {
+      id: 'receipt_MANUAL-1',
+      date: '2026-11-22',
+      store: 'Apoteka',
+      merchant: 'Apoteka',
+      receipt_total_minor: 1400,
+      receipt_total_base_minor: 13,
+      positions_count: 1,
+      lines: [{ id: 103, amount_minor: -1400, converted_minor: -13 }],
+    };
+    const standaloneCard = {
+      id: 'receipt_LOOSE-1',
+      date: '2026-11-23',
+      store: 'Bakery',
+      merchant: 'Bakery',
+      receipt_total_minor: 450,
+      receipt_total_base_minor: 4,
+      positions_count: 1,
+      lines: [{ id: 104, amount_minor: -450, converted_minor: -4 }],
+    };
+
+    const providerOrder: ProjectedOrder = {
+      id: 9,
+      provider: 'wolt',
+      provider_order_id: 'wolt-order-9',
+      order_date: '2026-11-24',
+      order_total_minor: 385890,
+      order_total_currency: 'RSD',
+      order_total_source: 'provider_document',
+      order_total_reference: null,
+      display_name: null,
+      place: 'PerSu Market',
+      note: 'PerSu Market',
+      revision: 1,
+      components: [
+        {
+          id: 1,
+          component_type: 'goods',
+          target_kind: 'pfr',
+          pfr_canonical: 'PERSU-1',
+          label: null,
+          expected_amount_minor: null,
+          expected_currency: null,
+          resolved: true,
+          conflict: false,
+          reason: null,
+          operation_ids: [101],
+        },
+        {
+          id: null,
+          component_type: 'other',
+          target_kind: 'operation',
+          pfr_canonical: null,
+          receipt_key: 'op:aaaaaaaa-aaaa-4aaa-8aaa-000000000102',
+          operation_token: 'aaaaaaaa-aaaa-4aaa-8aaa-000000000102',
+          label: 'Weight adjustment',
+          expected_amount_minor: null,
+          expected_currency: null,
+          resolved: true,
+          conflict: false,
+          reason: null,
+          operation_ids: [102],
+        },
+      ],
+      posted: [{ currency: 'RSD', posted_total_minor: 385890, operation_ids: [101, 102], base_minor: 3583 }],
+      expected_missing: [],
+      not_counted: [],
+      status: 'complete',
+      conflict: false,
+      difference_minor: 0,
+      base_currency: 'USD',
+      posted_base_minor: 3583,
+      missing_rates: [],
+    };
+    const filteredOutOrder: ProjectedOrder = {
+      ...providerOrder,
+      id: 99,
+      order_date: '2026-11-25',
+      components: [{
+        ...providerOrder.components[0]!,
+        operation_ids: [999],
+      }],
+    };
+
+    const feed = nestReceiptGroupsAndOrdersInReceiptList(
+      [providerOpCard, providerAdjCard, manualMemberCard, standaloneCard],
+      [manualGroup(5, [103], '2026-11-22')],
+      [providerOrder, filteredOutOrder],
+    );
+    expect(feed.map((entry) => `${entry.kind}:${entry.id}:${entry.date}`)).toEqual([
+      'order:order-9:2026-11-24',
+      'receipt:receipt_LOOSE-1:2026-11-23',
+      'group:manual-5:2026-11-22',
+    ]);
+    const orderEntry = feed[0];
+    expect(orderEntry?.kind).toBe('order');
+    if (orderEntry?.kind === 'order') {
+      expect(orderEntry.value.nested.map((c) => c.id)).toEqual([
+        'receipt_PERSU-1',
+        'manual_2026-11-24_1_PerSu Market',
+      ]);
+    }
   });
 });

@@ -1,7 +1,11 @@
 // MCP receipt-group tools. They call the receipt-group API.
-// Unlink, delete, and rename never accept auto_confirm.
+// Unlink and delete never accept auto_confirm.
 
-export const RECEIPT_GROUP_READ_TOOLS = ['receipt_groups_list', 'receipt_group_get'] as const;
+export const RECEIPT_GROUP_READ_TOOLS = [
+  'receipt_groups_list',
+  'receipt_group_get',
+  'receipts_integrity_report',
+] as const;
 
 export const RECEIPT_GROUP_WRITE_TOOLS = [
   'receipt_group_create',
@@ -13,7 +17,6 @@ export const RECEIPT_GROUP_WRITE_TOOLS = [
 export const RECEIPT_GROUP_NO_AUTO_CONFIRM = [
   'receipt_group_receipt_unlink',
   'receipt_group_delete',
-  'receipt_group_rename',
 ] as const;
 
 const GROUPING = ' Grouping only; does not change operations, balances, analytics, or duplicate checks.';
@@ -29,6 +32,8 @@ const WRITE_OUTPUT = {
   error: { type: 'string' },
 };
 
+import { buildMcpToolUiMeta } from './mcp-assets';
+
 const WRITE_UI = {
   resourceUri: 'ui://write-confirm',
   visibility: ['model', 'app'],
@@ -40,11 +45,11 @@ export interface ReceiptGroupToolDefinition {
   description: string;
   inputSchema: Record<string, unknown>;
   outputSchema: Record<string, unknown>;
-  _meta?: { ui: typeof WRITE_UI };
+  _meta?: Record<string, unknown>;
 }
 
 export function receiptGroupToolDefinitions(notes: { mrtr: string; noAutoConfirm: string }): ReceiptGroupToolDefinition[] {
-  const requestState = { type: 'string', description: 'Token from the input_required response. Without it the tool writes nothing.' };
+  const requestState = { type: 'string', description: 'Optional confirmation token returned by an input_required preview.' };
   const idempotency = {
     type: 'string',
     description: 'Client-generated idempotency key, 8 to 200 characters. Reuse it with the same payload to read the saved result. A different payload returns IDEMPOTENCY_CONFLICT. Keys are kept until reset or backup replace.',
@@ -71,6 +76,10 @@ export function receiptGroupToolDefinitions(notes: { mrtr: string; noAutoConfirm
           error: { type: 'string' },
         },
       },
+      _meta: buildMcpToolUiMeta({
+        resourceUri: 'ui://money-flow/app',
+        visibility: ['model', 'app'],
+      }),
     },
     {
       name: 'receipt_group_get',
@@ -86,6 +95,32 @@ export function receiptGroupToolDefinitions(notes: { mrtr: string; noAutoConfirm
       outputSchema: {
         type: 'object',
         properties: { group: { type: 'object' }, error: { type: 'string' } },
+      },
+    },
+    {
+      name: 'receipts_integrity_report',
+      description: 'Read-only integrity report checking receipt membership invariants, missing/misplaced fiscal IDs or URLs on operations (hygiene_warnings), unresolved or mismatched provider orders (order_anomalies), incomplete or single-member manual groups (group_anomalies), and ungrouped non-fiscal operations matching open order discrepancies (orphan_adjustment_candidates).' + GROUPING,
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          limit: { type: 'number', description: 'Optional max entries per diagnostic array (integer 1..500, default 100).' },
+        },
+      },
+      outputSchema: {
+        type: 'object',
+        properties: {
+          ok: { type: 'boolean' },
+          limit: { type: 'number' },
+          truncated: { type: 'boolean' },
+          summary: { type: 'object' },
+          invariant_violations: { type: 'array', items: { type: 'object' } },
+          hygiene_warnings: { type: 'array', items: { type: 'object' } },
+          order_anomalies: { type: 'array', items: { type: 'object' } },
+          group_anomalies: { type: 'array', items: { type: 'object' } },
+          orphan_adjustment_candidates: { type: 'array', items: { type: 'object' } },
+          error: { type: 'string' },
+        },
       },
     },
     {
@@ -141,7 +176,7 @@ export function receiptGroupToolDefinitions(notes: { mrtr: string; noAutoConfirm
     },
     {
       name: 'receipt_group_rename',
-      description: 'Rename a manual receipt group. A typed name is stored as the title. An empty name falls back to the place resolved from the member receipts; if that place cannot be resolved, the request is refused with RECEIPT_GROUP_PLACE_REQUIRED and nothing is saved. Membership, date, amounts, balances, and analytics totals stay unchanged. ' + notes.noAutoConfirm + 'Requires scope "write" and confirmation (MRTR).' + GROUPING + notes.mrtr,
+      description: 'Rename a manual receipt group. A typed name is stored as the title. An empty name falls back to the place resolved from the member receipts; if that place cannot be resolved, the request is refused with RECEIPT_GROUP_PLACE_REQUIRED and nothing is saved. Membership, date, amounts, balances, and analytics totals stay unchanged. Requires scope "write" and confirmation (MRTR).' + GROUPING + notes.mrtr,
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -149,6 +184,7 @@ export function receiptGroupToolDefinitions(notes: { mrtr: string; noAutoConfirm
           group_id: { type: 'number' },
           name: { type: ['string', 'null'], description: 'New title. Null or blank falls back to the resolved place of purchase, or is refused when that place cannot be determined.' },
           idempotency_key: idempotency,
+          auto_confirm: { type: 'boolean' },
           requestState,
         },
         required: ['group_id', 'name', 'idempotency_key'],
@@ -156,7 +192,7 @@ export function receiptGroupToolDefinitions(notes: { mrtr: string; noAutoConfirm
       outputSchema: { type: 'object', properties: { group: { type: 'object' }, ...WRITE_OUTPUT } },
     },
   ].map((tool) => (
-    tool.name === 'receipt_groups_list' || tool.name === 'receipt_group_get'
+    (RECEIPT_GROUP_READ_TOOLS as readonly string[]).includes(tool.name)
       ? tool
       : { ...tool, _meta: { ui: WRITE_UI } }
   )) as ReceiptGroupToolDefinition[];

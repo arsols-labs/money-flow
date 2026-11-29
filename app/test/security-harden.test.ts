@@ -4,8 +4,7 @@ import app from '../src/worker/index';
 import { createSessionCookie, verifySessionCookie } from '../src/worker/auth';
 import { timingSafeEqualString } from '../src/worker/crypto-eq';
 import { escapeHtml } from '../src/worker/html';
-import { getAnalyticsHtml } from '../src/worker/mcp-analytics-ui';
-import { getPulseHtml } from '../src/worker/mcp-pulse-ui';
+import { buildMcpAppResourceMeta, buildMcpToolUiMeta } from '../src/worker/mcp-assets';
 import { getOAuthHelpers } from '../src/worker/oauth';
 import { consumeRateLimit, RATE_LIMITS, resetRateLimitMemoryForTests } from '../src/worker/rate-limit';
 import { consumeSetupTokenFromSearch } from '../src/shared/setup-token-query';
@@ -48,23 +47,25 @@ describe('security harden', () => {
     });
   });
 
-  describe('MCP Apps widget sources', () => {
-    it('escapes labels in the analytics and pulse UI', () => {
-      const analytics = getAnalyticsHtml();
-      const pulse = getPulseHtml();
-      expect(analytics).toContain('function escapeHtml');
-      expect(pulse).toContain('function escapeHtml');
-      expect(analytics).toContain('escapeHtml(c.label)');
-      expect(analytics).toContain('escapeHtml(m.label)');
-      expect(analytics).toContain('escapeHtml(item.label)');
-      expect(pulse).toContain('escapeHtml(a.name)');
-      expect(pulse).toContain('escapeHtml(w.message)');
-      expect(analytics).toContain('event.source !== window.parent');
-      expect(pulse).toContain('event.source !== window.parent');
-      expect(analytics).toContain('trustedParentOrigin');
-      expect(pulse).toContain('trustedParentOrigin');
-      expect(analytics).not.toContain("postMessage({ jsonrpc: '2.0', id, method, params }, '*')");
-      expect(pulse).not.toContain("postMessage({ jsonrpc: '2.0', id, method, params }, '*')");
+  describe('MCP Apps resource CSP metadata', () => {
+    it('enforces empty connectDomains and resourceDomains across UI metadata', () => {
+      const resourceMeta = buildMcpAppResourceMeta({ prefersBorder: false });
+      expect(resourceMeta.ui.csp).toEqual({
+        resourceDomains: [],
+        connectDomains: [],
+      });
+      expect(resourceMeta['openai/widgetCSP']).toEqual({
+        connect_domains: [],
+        resource_domains: [],
+      });
+      const toolMeta = buildMcpToolUiMeta({
+        resourceUri: 'ui://money-flow/app',
+        visibility: ['model', 'app'],
+      });
+      expect(toolMeta.ui.resourceUri).toBe('ui://money-flow/app');
+      expect(toolMeta['ui/resourceUri']).toBe('ui://money-flow/app');
+      expect(toolMeta['openai/outputTemplate']).toBe('ui://money-flow/app');
+      expect(toolMeta['openai/widgetAccessible']).toBe(true);
     });
   });
 

@@ -7,19 +7,20 @@ import {
   Search, SlidersHorizontal, X, RotateCcw, RefreshCw,
 } from 'lucide-react';
 import { api } from './api';
-import { SectionSkeleton, InlineEditable, DataSection } from './components';
+import { confirmAction } from './confirmDialog';
+import { handleExternalLinkClick } from './externalLink';
+import { useRouter } from './router';
+import { SectionSkeleton, InlineEditable, DataSection, BoundedList } from './components';
 import { suggestedNameUpdate, findSimilarAccount } from './accounts';
 import { sectionFromHash } from './dataSections';
 import {
   DATA_BLOCK_DEFS,
-  DEFAULT_DATA_CONFIG,
   DEFAULT_DATA_FILTERS,
   loadDataConfig,
   saveDataConfig,
   resetDataConfig,
   loadDataFilters,
   saveDataFilters,
-  resetDataFilters,
   toggleBlockVisibility,
 } from './dataLayout';
 import { blockTitle } from './i18nLabels';
@@ -622,6 +623,7 @@ export function DataDashboard({
   handleSaveThreshold = () => {},
 }) {
   const { t } = useTranslation();
+  const { navigate } = useRouter();
   const visibleBlocks = config.filter((b) => b.visible);
 
   if (visibleBlocks.length === 0) {
@@ -729,21 +731,32 @@ export function DataDashboard({
               )}
 
               {activeAccounts.length > 0 && (
-                <ul className="data-list">
-                  {activeAccounts.filter(matchesAccount).map((acc) => (
-                    <AccountRow
-                      key={acc.id}
-                      account={acc}
-                      expanded={expandedAccountId === acc.id}
-                      onToggle={() => setExpandedAccountId((id) => (id === acc.id ? null : acc.id))}
-                      onSaveBalance={(minor) => handleSaveBalance(acc, minor)}
-                      onConfirmBalance={() => handleConfirmBalance(acc)}
-                      onUpdate={(payload) => handleUpdateAccount(acc, payload)}
-                      onArchiveToggle={() => handleArchiveToggle(acc)}
-                      onDelete={() => handleDeleteAccount(acc)}
-                    />
-                  ))}
-                </ul>
+                <BoundedList
+                  items={activeAccounts.filter(matchesAccount)}
+                  previewCount={15}
+                  batchSize={15}
+                  mode="inline"
+                  collapseMode="toLimit"
+                  resetKey={search}
+                  empty={null}
+                  renderList={(visibleAccounts) => (
+                    <ul className="data-list">
+                      {visibleAccounts.map((acc) => (
+                        <AccountRow
+                          key={acc.id}
+                          account={acc}
+                          expanded={expandedAccountId === acc.id}
+                          onToggle={() => setExpandedAccountId((id) => (id === acc.id ? null : acc.id))}
+                          onSaveBalance={(minor) => handleSaveBalance(acc, minor)}
+                          onConfirmBalance={() => handleConfirmBalance(acc)}
+                          onUpdate={(payload) => handleUpdateAccount(acc, payload)}
+                          onArchiveToggle={() => handleArchiveToggle(acc)}
+                          onDelete={() => handleDeleteAccount(acc)}
+                        />
+                      ))}
+                    </ul>
+                  )}
+                />
               )}
 
               {archivedAccounts.length > 0 && (
@@ -868,7 +881,14 @@ export function DataDashboard({
                       })}
                     </span>
                   </label>
-                  <a href="#/data/schedule" className="data-fx-link data-schedule-jump">
+                  <a
+                    href="#/data/schedule"
+                    className="data-fx-link data-schedule-jump"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      navigate('#/data/schedule');
+                    }}
+                  >
                     {t('data.rates.changeSchedule')}
                   </a>
                 </div>
@@ -879,6 +899,7 @@ export function DataDashboard({
                     target="_blank"
                     rel="noopener noreferrer"
                     className="data-fx-link"
+                    onClick={(e) => handleExternalLinkClick(e, fxAutoUpdate.provider_url || 'https://www.exchangerate-api.com')}
                   >
                     {fxAutoUpdate.provider_name || 'ExchangeRate-API'}
                   </a>
@@ -1001,7 +1022,15 @@ export function DataDashboard({
               ) : (
                 <p className="data-hint">
                   {t('onboarding.missingBaseCurrency')}{' '}
-                  <a href="#/data/rules">{t('onboarding.openSettings')}</a>
+                  <a
+                    href="#/data/rules"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      navigate('#/data/rules');
+                    }}
+                  >
+                    {t('onboarding.openSettings')}
+                  </a>
                 </p>
               )}
             </section>
@@ -1034,6 +1063,7 @@ export default function Data({
   isCustomizing: controlledIsCustomizing = undefined,
   onCustomizingChange = undefined,
   demoMode = false,
+  backupSection = undefined,
 }) {
   const { t } = useTranslation();
   const runtimeConfig = useRuntimeConfig();
@@ -1066,17 +1096,6 @@ export default function Data({
     const field = `${key}Open`;
     setDataFilters((prev) => {
       const next = { ...prev, [field]: !prev[field] };
-      saveDataFilters(next);
-      return next;
-    });
-  }, []);
-
-  const handleResetFilters = useCallback(() => {
-    setDataFilters((prev) => {
-      const next = {
-        ...prev,
-        search: '',
-      };
       saveDataFilters(next);
       return next;
     });
@@ -1173,36 +1192,31 @@ export default function Data({
       .filter(Boolean).join(' ').toLowerCase().includes(q);
   };
   const matchesRate = (r) => !q || r.code.toLowerCase().includes(q);
-  const visibleAccounts = accounts.filter(matchesAccount);
   const visibleRates = rates.filter(matchesRate);
+
+  const { hash } = useRouter();
 
   // Deep links to screen blocks when the hash changes live.
   useEffect(() => {
-    const handleHash = () => {
-      const h = window.location.hash;
-      const section = sectionFromHash(h);
-      if (section) {
-        handleUpdateFilter(`${section}Open`, true);
-      }
-      if (h === '#/settings' || h === '#/data/rules' || h === '#/data/settings') {
-        handleUpdateFilter('rulesOpen', true);
-        setDataConfig((prev) => {
-          const idx = prev.findIndex((b) => b.id === 'rules');
-          if (idx >= 0 && prev[idx].visible) return prev;
-          const next = idx >= 0
-            ? prev.map((b) => (b.id === 'rules' ? { ...b, visible: true } : b))
-            : [...prev, { id: 'rules', visible: true, column: 'full' }];
-          saveDataConfig(next);
-          return next;
-        });
-        pendingScrollToSettingsRef.current = true;
-        setScrollSettingsNonce((n) => n + 1);
-      }
-    };
-    handleHash();
-    window.addEventListener('hashchange', handleHash);
-    return () => window.removeEventListener('hashchange', handleHash);
-  }, [handleUpdateFilter]);
+    const section = sectionFromHash(hash);
+    if (section) {
+      handleUpdateFilter(`${section}Open`, true);
+    }
+    if (hash === '#/settings' || hash === '#/data/rules' || hash === '#/data/settings') {
+      handleUpdateFilter('rulesOpen', true);
+      setDataConfig((prev) => {
+        const idx = prev.findIndex((b) => b.id === 'rules');
+        if (idx >= 0 && prev[idx].visible) return prev;
+        const next = idx >= 0
+          ? prev.map((b) => (b.id === 'rules' ? { ...b, visible: true } : b))
+          : [...prev, { id: 'rules', visible: true, column: 'full' }];
+        saveDataConfig(next);
+        return next;
+      });
+      pendingScrollToSettingsRef.current = true;
+      setScrollSettingsNonce((n) => n + 1);
+    }
+  }, [hash, handleUpdateFilter]);
 
   useEffect(() => {
     if (status !== 'ready' || !pendingScrollToSettingsRef.current) return;
@@ -1408,7 +1422,7 @@ export default function Data({
   }));
 
   const handleDeleteAccount = (account) => {
-    if (!window.confirm(t('data.accounts.deleteConfirm', { name: account.name }))) return;
+    if (!confirmAction(t('data.accounts.deleteConfirm', { name: account.name }))) return;
     return runAction(() => serialize(async () => {
       await api.deleteAccount(account.id);
       await refreshAccountsAndRates();
@@ -1502,7 +1516,7 @@ export default function Data({
   };
 
   const handleDeleteRate = (rate) => {
-    if (!window.confirm(t('data.rates.deleteConfirm', { code: rate.code }))) return;
+    if (!confirmAction(t('data.rates.deleteConfirm', { code: rate.code }))) return;
     return runRateAction(async () => {
       setFxRefreshNotice(null);
       await api.deleteFxRate(rate.code);
@@ -1656,7 +1670,7 @@ export default function Data({
         onScheduleUpdated={handleCronScheduleUpdated}
       />
       <StatementImportSection accounts={accounts} />
-      <BackupSection />
+      {backupSection !== undefined ? backupSection : <BackupSection />}
       <ResetSection />
       <div className="data-customize-footer">
         <button

@@ -89,10 +89,10 @@ describe('MCP application documentation', () => {
 
   it('denies listing and every documentation read without a supported scope', async () => {
     for (const scopes of [[], ['unrelated']]) {
-      expect((await rpc(scopes, 'resources/list')).error.code).toBe(-32001);
+      expect((await rpc(scopes, 'resources/list')).error.code).toBe(-32302);
       for (const resource of MCP_DOCUMENTATION_RESOURCES) {
         const result = await rpc(scopes, 'resources/read', { uri: resource.uri });
-        expect(result.error.code).toBe(-32001);
+        expect(result.error.code).toBe(-32302);
         expect(result.result).toBeUndefined();
       }
     }
@@ -101,10 +101,10 @@ describe('MCP application documentation', () => {
   it('does not grant write-only clients access to read tools or dashboard resources', async () => {
     const tools = (await rpc(['write'], 'tools/list')).result.tools.map((tool: any) => tool.name);
     expect(tools).not.toContain('accounts_list');
-    for (const uri of ['ui://pulse', 'ui://analytics']) {
-      expect((await rpc(['write'], 'resources/read', { uri })).error.code).toBe(-32001);
+    for (const uri of ['ui://money-flow/app', 'ui://pulse', 'ui://analytics']) {
+      expect((await rpc(['write'], 'resources/read', { uri })).error.code).toBe(-32302);
     }
-    expect((await rpc(['read'], 'resources/read', { uri: 'ui://write-confirm' })).error.code).toBe(-32001);
+    expect((await rpc(['read'], 'resources/read', { uri: 'ui://write-confirm' })).error.code).toBe(-32302);
   });
 
   it('rejects unknown documentation URIs rather than returning an unrelated page', async () => {
@@ -115,8 +115,8 @@ describe('MCP application documentation', () => {
 
   it('explains confirmation exceptions and preserves accepted minimal configuration rules', async () => {
     const index = (await rpc(['read'], 'resources/read', { uri: MCP_DOCS_INDEX_URI })).result.contents[0].text;
-    expect(index).toContain('No confirmation means no write.');
-    expect(index).toContain('fx_rate_set, where auto_confirm=false is required');
+    expect(index).toContain('destructiveHint=true');
+    expect(index).toContain('auto_confirm=false');
     expect(index).toContain('get confirmation before calling statement_import_upload_create');
     expect(index).toContain('"not stated"');
     const rules = (await rpc(['read'], 'resources/read', { uri: `${MCP_DOCS_INDEX_URI}rules` })).result.contents[0].text;

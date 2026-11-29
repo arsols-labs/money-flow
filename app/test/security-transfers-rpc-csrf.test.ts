@@ -14,9 +14,7 @@ import { browserMutationRejection, originMatchesRequest } from '../src/worker/cs
 import { isLoopbackPortVariant, isRegisteredRedirectOrLoopbackVariant } from '../src/worker/oauth';
 import { getOAuthHelpers } from '../src/worker/oauth';
 import { consumeRateLimit, resetRateLimitMemoryForTests } from '../src/worker/rate-limit';
-import { getAnalyticsHtml } from '../src/worker/mcp-analytics-ui';
-import { getPulseHtml } from '../src/worker/mcp-pulse-ui';
-import { getWriteConfirmHtml } from '../src/worker/mcp-write-confirm-ui';
+import { buildMcpAppResourceMeta, readMcpAppAsset } from '../src/worker/mcp-assets';
 import { consumeSetupTokenFromSearch } from '../src/shared/setup-token-query';
 import type { Env } from '../src/worker/types';
 import { seedAllTestRules } from './seed-test-rules';
@@ -94,15 +92,31 @@ describe('security hardening', () => {
     });
   });
 
-  describe('2. MCP widget RPC', () => {
-    it('requires parent source, pins origin, and does not postMessage to *', () => {
-      for (const html of [getAnalyticsHtml(), getPulseHtml(), getWriteConfirmHtml()]) {
-        expect(html).toContain('event.source !== window.parent');
-        expect(html).toContain('trustedParentOrigin');
-        expect(html).toContain('parentTargetOrigin');
-        expect(html).toContain('crypto.randomUUID');
-        expect(html).not.toContain("postMessage({ jsonrpc: '2.0', id, method, params }, '*')");
-      }
+  describe('2. MCP Apps asset & CSP hardening', () => {
+    it('enforces empty connectDomains/resourceDomains and blocks cross-origin asset redirects', async () => {
+      expect(buildMcpAppResourceMeta()).toEqual({
+        ui: {
+          prefersBorder: false,
+          csp: {
+            resourceDomains: [],
+            connectDomains: [],
+          },
+        },
+        'openai/widgetPrefersBorder': false,
+        'openai/widgetCSP': {
+          connect_domains: [],
+          resource_domains: [],
+        },
+      });
+      const crossOriginEnv = {
+        ASSETS: {
+          fetch: async () =>
+            new Response(null, { status: 307, headers: { Location: 'https://evil.example/payload.html' } }),
+        } as unknown as Fetcher,
+      };
+      await expect(readMcpAppAsset(crossOriginEnv, 'https://auth.example.com/mcp', 'app.html')).rejects.toThrow(
+        'Cross-origin redirect blocked',
+      );
     });
   });
 

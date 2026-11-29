@@ -1,6 +1,6 @@
 // Export/import user-state backup.
 import { env } from 'cloudflare:test';
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import app from '../src/worker/index';
 import { createSessionCookie } from '../src/worker/auth';
 import type { Env } from '../src/worker/types';
@@ -8,6 +8,7 @@ import {
   BACKUP_FORMAT,
   BACKUP_TABLES_OMITTED_WHEN_EMPTY,
   BACKUP_VERSION,
+  TABLE_COLUMNS,
   USER_TABLES,
   backupFilename,
   insertChunkSize,
@@ -15,6 +16,7 @@ import {
   parseBackupDocument,
 } from '../src/worker/backup';
 import { expectErrorCode } from './api-error-helpers';
+import { assertReceiptMembershipInvariants } from './receipt-membership-invariant';
 import { seedTestCurrencyRules } from './seed-test-rules';
 
 let cookie: string;
@@ -31,6 +33,10 @@ beforeEach(async () => {
     env.DB.prepare('DELETE FROM oauth_consents'),
     env.DB.prepare('DELETE FROM oauth_clients'),
     env.DB.prepare('DELETE FROM statement_templates'),
+    env.DB.prepare('DELETE FROM receipt_group_requests'),
+    env.DB.prepare('DELETE FROM receipt_membership'),
+    env.DB.prepare('DELETE FROM purchase_order_components'),
+    env.DB.prepare('DELETE FROM purchase_orders'),
     env.DB.prepare('DELETE FROM operation_fulfillment_links'),
     env.DB.prepare('DELETE FROM imported_receipt_items'),
     env.DB.prepare('DELETE FROM recurring_period_fulfillments'),
@@ -53,6 +59,10 @@ beforeEach(async () => {
     ),
   ]);
   await seedTestCurrencyRules(env.DB);
+});
+
+afterEach(async () => {
+  await assertReceiptMembershipInvariants(env.DB);
 });
 
 async function api(method: string, path: string, body?: unknown, withCookie = true): Promise<Response> {
@@ -388,5 +398,108 @@ describe('parseBackupDocument', () => {
     const dump = await exportBackup();
     const parsed = parseBackupDocument({ confirm: true, backup: dump });
     expect(parsed.version).toBe(BACKUP_VERSION);
+  });
+
+  it('matches live D1 PRAGMA table_info columns for every USER_TABLES entry', async () => {
+    for (const table of USER_TABLES) {
+      const pragma = await env.DB.prepare(`PRAGMA table_info(${table})`).all<{ name: string }>();
+      const actualCols = pragma.results.map((r) => r.name).sort();
+      const backupCols = [...TABLE_COLUMNS[table]].sort();
+      expect(actualCols, `TABLE_COLUMNS mismatch for ${table}`).toEqual(backupCols);
+    }
+  });
+
+  it('keeps N -> N-1 export compatibility when 0030 columns are unused and round-trips used 0030 fields (AC12)', async () => {
+    const acc = await api('POST', '/api/v2/accounts', {
+      name: 'Main', currency: 'RSD', owner: 'Alex', country: 'SRB', balance_minor: 50_000,
+    });
+    const accId = (await acc.json() as { account: { id: number } }).account.id;
+    const opPfr = await (await api('POST', '/api/v2/operations', {
+      date: '2026-11-01', account_id: accId, kind: 'expense', item: 'Goods', amount_minor: -1000, fiscal_receipt_id: 'BKP-PFR-1',
+    })).json() as { operation: { id: number } };
+    const opAdj = await (await api('POST', '/api/v2/operations', {
+      date: '2026-11-01', account_id: accId, kind: 'expense', item: 'Adj', amount_minor: -200,
+    })).json() as { operation: { id: number; receipt_identity_token: string } };
+    const order = await (await api('POST', '/api/v2/purchase-orders', {
+      provider: 'wolt', provider_order_id: 'bkp-ord-1',
+    })).json() as { order: { id: number } };
+    const order2 = await (await api('POST', '/api/v2/purchase-orders', {
+      provider: 'glovo', provider_order_id: 'bkp-ord-2',
+    })).json() as { order: { id: number } };
+
+    // Group two manual receipts (N-1 unused role/label/revision) -> export omits revision/role/label
+    const mGroup = await api('POST', '/api/v2/receipt-groups', {
+      receipt_keys: ['pfr:BKP-PFR-1', `op:${opAdj.operation.receipt_identity_token}`],
+      name: 'Combined',
+      idempotency_key: 'idem-bkp-manual-1',
+    });
+    expect(mGroup.status).toBe(201);
+
+    const compatNMinus1Dump = await exportBackup() as {
+      tables: {
+        purchase_orders: Array<Record<string, unknown>>;
+        receipt_membership: Array<Record<string, unknown>>;
+      };
+    };
+    expect(compatNMinus1Dump.tables.purchase_orders.every((r) => !('revision' in r))).toBe(true);
+    expect(compatNMinus1Dump.tables.receipt_membership.every((r) => !('role' in r) && !('label' in r))).toBe(true);
+
+    // Dissolve manual group, link op to provider order with role/label (revision > 0) and round-trip
+    const groupId = ((await mGroup.json()) as { group: { id: number } }).group.id;
+    await api('DELETE', `/api/v2/receipt-groups/${groupId}?idempotency_key=idem-bkp-manual-del`);
+    const linkPfr = await api('POST', `/api/v2/purchase-orders/${order.order.id}/components`, {
+      target_kind: 'pfr', component_type: 'goods', fiscal_receipt_id: 'BKP-PFR-1',
+    });
+    expect(linkPfr.status).toBe(201);
+    const linkOp = await api('POST', `/api/v2/purchase-orders/${order2.order.id}/components`, {
+      target_kind: 'operation', component_type: 'other', operation_id: opAdj.operation.id, label: 'Backup label',
+    });
+    expect(linkOp.status).toBe(201);
+
+    const fullDump = await exportBackup() as {
+      tables: {
+        purchase_orders: Array<Record<string, unknown>>;
+        purchase_order_components: Array<Record<string, unknown>>;
+        receipt_membership: Array<Record<string, unknown>>;
+      };
+    };
+    expect(fullDump.tables.purchase_orders.some((r) => r.revision === 1)).toBe(true);
+    expect(fullDump.tables.receipt_membership.some((r) => r.role === 'other' && r.label === 'Backup label')).toBe(true);
+
+    // Round-trip preserves revision, role, label, and op: membership
+    const restored = await api('POST', '/api/v2/backup/import', { ...fullDump, confirm: true });
+    expect(restored.status).toBe(200);
+    const afterOrders = await (await api('GET', '/api/v2/purchase-orders')).json() as {
+      orders: Array<{ id: number; revision: number; components: Array<{ label: string | null; target_kind: string }> }>;
+    };
+    expect(afterOrders.orders.find((o) => o.id === order2.order.id)?.revision).toBe(1);
+    expect(afterOrders.orders.find((o) => o.id === order2.order.id)?.components[0]).toMatchObject({
+      target_kind: 'operation',
+      label: 'Backup label',
+    });
+
+    // Cross-table mismatch rejection (provider PFR component missing receipt_membership counterparty)
+    const missingMember = structuredClone(fullDump);
+    missingMember.tables.receipt_membership = missingMember.tables.receipt_membership.filter(
+      (r) => r.receipt_key !== 'pfr:BKP-PFR-1',
+    );
+    const rejected1 = await api('POST', '/api/v2/backup/import', { ...missingMember, confirm: true });
+    expect(rejected1.status).toBe(400);
+    await expectErrorCode(rejected1, 'BACKUP_REFERENCE_INVALID');
+
+    // Cross-table mismatch rejection (provider pfr: membership missing purchase_order_components counterparty)
+    const missingComp = structuredClone(fullDump);
+    missingComp.tables.purchase_order_components = [];
+    const rejected2 = await api('POST', '/api/v2/backup/import', { ...missingComp, confirm: true });
+    expect(rejected2.status).toBe(400);
+    await expectErrorCode(rejected2, 'BACKUP_REFERENCE_INVALID');
+
+    // Legacy pre-0026 dump omitting receipt_membership table synthesizes missing rows on import
+    const pre0026 = structuredClone(fullDump) as Record<string, any>;
+    pre0026.tables.receipt_membership = undefined;
+    delete pre0026.tables.receipt_membership;
+    const restoredLegacy = await api('POST', '/api/v2/backup/import', { ...pre0026, confirm: true });
+    expect(restoredLegacy.status).toBe(200);
+    expect(opPfr.operation.id).toBeGreaterThan(0);
   });
 });

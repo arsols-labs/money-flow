@@ -1049,6 +1049,9 @@
       "providerOrderId": "ID porudžbine",
       "create": "Napravi porudžbinu",
       "heading": "{{provider}} {{orderId}}",
+      "titleWithPlace": "{{provider}} porudžbina u {{place}}",
+      "titleFallback": "{{provider}} porudžbina",
+      "detailsId": "Porudžbina #{{id}}",
       "unknownTotal": "Iznos porudžbine: nepoznat",
       "declaredTotal": "Iznos porudžbine: {{amount}} ({{source}})",
       "posted": "Proknjiženo: {{amount}}",
@@ -1082,6 +1085,7 @@
       "reason": {
         "epoch_changed": "Veza je iz starije knjige i ne uračunava se",
         "pfr_missing": "Nema fiskalnog dokumenta sa ovim PFR",
+        "op_missing": "Povezana operacija nedostaje u knjizi",
         "conflict": "Ovaj dokument je vezan i za drugu porudžbinu i ne uračunava se"
       },
       "componentType": {
@@ -1443,11 +1447,13 @@
     "DOCUMENT_ALREADY_IN_ORDER": "Taj fiskalni dokument je već u porudžbini",
     "COMPONENT_DUPLICATE": "Ta očekivana komponenta je već na porudžbini",
     "ORDER_NOT_FOUND": "Porudžbina nije pronađena",
+    "ORDER_STALE": "Porudžbina je u međuvremenu izmenjena; osvežite podatke i pokušajte ponovo sa trenutnom revizijom",
     "COMPONENT_NOT_FOUND": "Komponenta porudžbine nije pronađena",
     "ORDER_FIELD_INVALID": "Polje porudžbine {{field}} nije ispravno",
     "BACKUP_EPOCH_INCONSISTENT": "Veze porudžbine u kopiji ne odgovaraju epohi knjige",
     "ORDER_GROUPINGS_REMOVAL_UNCONFIRMED": "Ova kopija nema grupisanja. Potvrdite uklanjanje postojećih grupisanja: {{orders}} (veze: {{components}}).",
     "RECEIPT_ALREADY_GROUPED": "Taj račun je već u grupi",
+    "RECEIPT_IN_GROUP": "Ova operacija pripada grupi računa ili porudžbini; prvo ažurirajte ili odvojite grupisanje",
     "STALE_RECEIPT": "Taj račun više nije dokument koji je izabran",
     "IDEMPOTENCY_CONFLICT": "Ovaj ključ idempotentnosti je već iskorišćen za drugi zahtev",
     "RECEIPT_GROUP_NOT_FOUND": "Grupa računa nije pronađena",
@@ -1557,5 +1563,16 @@
       "pdf_layouts": "PDF rasporedi",
       "recurring_policies": "Politike ponavljanja"
     }
+  },
+  "aiActions": {
+    "attachContext": "Dodaj u kontekst",
+    "askAssistant": "Pitaj AI",
+    "contextSent": "Dodato",
+    "messageSent": "Poslato",
+    "failed": "Radnja nedostupna"
+  },
+  "mcp": {
+    "fullscreen": "Ceo ekran",
+    "exitFullscreen": "Izađi iz celog ekrana"
   }
 }

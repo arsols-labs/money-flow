@@ -12,6 +12,7 @@ import { PURCHASE_ORDERS_EPOCH_KEY, isLedgerEpoch } from '../shared/purchase-ord
 import {
   areReceiptsSameCalendarDate,
   canonicalFromPfrKey,
+  claimedOperationTokensFromKeys,
   operationMembershipKey,
   pageReceiptGroups,
   pfrMembershipKey,
@@ -175,27 +176,9 @@ function replayOrConflict(stored: StoredRequest, operation: string, hash: string
   return { status: 200, replay: true, body: JSON.parse(stored.response_json) as Record<string, unknown> };
 }
 
-export async function ensureReceiptIdentityTokens(db: D1Database): Promise<void> {
-  const { results } = await db.prepare(
-    `SELECT id FROM operations
-      WHERE receipt_identity_token IS NULL
-        AND kind NOT IN ('transfer_out', 'transfer_in')
-        AND receipt_url IS NOT NULL
-        AND length(trim(receipt_url)) > 0
-        AND (fiscal_receipt_id IS NULL OR length(trim(fiscal_receipt_id)) = 0)`,
-  ).all<{ id: number }>();
-  const missing = results ?? [];
-  if (missing.length === 0) return;
-  await db.batch(missing.map((row) => db.prepare(
-    `UPDATE operations
-        SET receipt_identity_token = ?
-      WHERE id = ? AND receipt_identity_token IS NULL`,
-  ).bind(crypto.randomUUID(), row.id)));
-}
-
 async function loadLedger(db: D1Database): Promise<LoadedLedger> {
   const currencyCatalog = await loadCurrencyCatalog(db);
-  const [operations, epochRow, claims, components, manual, ratesE9, settings, groupRules] = await Promise.all([
+  const [operations, epochRow, claims, componentPfrs, manual, ratesE9, settings, groupRules] = await Promise.all([
     db.prepare(
       `SELECT o.id, o.date, o.account_id, o.kind, o.store, o.item, o.category, o.subcategory,
               o.amount_minor, o.comment, o.receipt_url, o.fiscal_receipt_id, o.receipt_identity_token,
@@ -205,7 +188,7 @@ async function loadLedger(db: D1Database): Promise<LoadedLedger> {
     ).all<ReceiptIdentityOperation>(),
     db.prepare('SELECT value FROM settings WHERE key = ?').bind(PURCHASE_ORDERS_EPOCH_KEY).first<{ value: string }>(),
     db.prepare(
-      'SELECT order_id, receipt_key, ledger_epoch FROM receipt_membership',
+      'SELECT id, order_id, receipt_key, ledger_epoch, role, label FROM receipt_membership',
     ).all<MembershipClaim>(),
     db.prepare(
       'SELECT pfr_canonical FROM purchase_order_components WHERE pfr_canonical IS NOT NULL',
@@ -222,7 +205,7 @@ async function loadLedger(db: D1Database): Promise<LoadedLedger> {
     operations: operations.results ?? [],
     epoch: epochRow && isLedgerEpoch(epochRow.value) ? epochRow.value : null,
     claims: claims.results ?? [],
-    componentPfrs: new Set((components.results ?? []).map((row) => row.pfr_canonical)),
+    componentPfrs: new Set((componentPfrs.results ?? []).map((row) => row.pfr_canonical)),
     manual: manual.results ?? [],
     ratesE9,
     baseCurrency: settings.baseCurrency,
@@ -231,11 +214,18 @@ async function loadLedger(db: D1Database): Promise<LoadedLedger> {
   };
 }
 
-function cardsByKey(operations: ReceiptIdentityOperation[]): Map<string, FiscalReceiptGroup[]> {
+function cardsByKey(
+  operations: ReceiptIdentityOperation[],
+  claimedKeys: Iterable<string> = [],
+): Map<string, FiscalReceiptGroup[]> {
   const tokenById = new Map<number, string | null>();
   for (const op of operations) tokenById.set(op.id, op.receipt_identity_token ?? null);
+  const claimedTokens = claimedOperationTokensFromKeys(claimedKeys);
   const map = new Map<string, FiscalReceiptGroup[]>();
-  for (const card of groupFiscalReceipts(operations)) {
+  for (const card of groupFiscalReceipts(
+    operations,
+    claimedTokens.size > 0 ? { claimedOperationTokens: claimedTokens } : undefined,
+  )) {
     const key = receiptCardKey(card, tokenById);
     if (!key) continue;
     const list = map.get(key) ?? [];
@@ -247,7 +237,10 @@ function cardsByKey(operations: ReceiptIdentityOperation[]): Map<string, FiscalR
 
 function resolveKeysForCreate(keys: string[], loaded: LoadedLedger): FiscalReceiptGroup[] {
   const taken = new Set(loaded.claims.map((claim) => claim.receipt_key));
-  const cards = cardsByKey(loaded.operations);
+  const cards = cardsByKey(loaded.operations, [
+    ...keys,
+    ...loaded.claims.map((claim) => claim.receipt_key),
+  ]);
   const matched: FiscalReceiptGroup[] = [];
   for (const key of keys) {
     const canonical = canonicalFromPfrKey(key);
@@ -289,13 +282,27 @@ function projectOne(
     },
   );
   const wanted = new Set(group.receipts.filter((receipt) => receipt.resolution === 'resolved').map((receipt) => receipt.receipt_key));
+  const claimedTokens = claimedOperationTokensFromKeys(group.receipts.map((receipt) => receipt.receipt_key));
   const tokenById = new Map<number, string | null>();
   for (const op of loaded.operations) tokenById.set(op.id, op.receipt_identity_token ?? null);
-  const cards = groupFiscalReceipts(loaded.operations).filter((card) => {
+  const cards = groupFiscalReceipts(
+    loaded.operations,
+    claimedTokens.size > 0 ? { claimedOperationTokens: claimedTokens } : undefined,
+  ).filter((card) => {
     const key = receiptCardKey(card, tokenById);
     return key !== null && wanted.has(key);
   });
   return { group, cards };
+}
+
+export function abortIfIntegrity(
+  db: D1Database,
+  whereSql: string,
+  ...binds: unknown[]
+): D1PreparedStatement {
+  return db.prepare(
+    `INSERT INTO integrity_guard (ok) SELECT 0 WHERE ${whereSql}`,
+  ).bind(...binds);
 }
 
 function abortUnlessCount(
@@ -304,23 +311,21 @@ function abortUnlessCount(
   expectedMembers: number,
   idempotencyKey: string,
 ): D1PreparedStatement {
-  return db.prepare(
-    `INSERT INTO receipt_group_requests (
-       idempotency_key, operation, request_hash, status_code, response_json, created_at
-     )
-     SELECT 'pfr-conflict-guard-key', 'create',
-            'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-            201, '{}', 'bad'
-      WHERE (
-        SELECT COUNT(*)
-          FROM receipt_membership m
-          JOIN purchase_orders po ON po.id = m.order_id
-         WHERE po.provider = 'manual' AND po.provider_order_id = ?
-      ) <> ?
-         OR NOT EXISTS (
-           SELECT 1 FROM receipt_group_requests WHERE idempotency_key = ?
-         )`,
-  ).bind(publicId, expectedMembers, idempotencyKey);
+  return abortIfIntegrity(
+    db,
+    `(
+      SELECT COUNT(*)
+        FROM receipt_membership m
+        JOIN purchase_orders po ON po.id = m.order_id
+       WHERE po.provider = 'manual' AND po.provider_order_id = ?
+    ) <> ?
+       OR NOT EXISTS (
+         SELECT 1 FROM receipt_group_requests WHERE idempotency_key = ?
+       )`,
+    publicId,
+    expectedMembers,
+    idempotencyKey,
+  );
 }
 
 async function runBatch(
@@ -353,7 +358,6 @@ export async function createReceiptGroup(
   const existing = await readStored(db, input.idempotency_key);
   if (existing) return replayOrConflict(existing, 'create', hash);
 
-  await ensureReceiptIdentityTokens(db);
   const loaded = await loadLedger(db);
   const matchedCards = resolveKeysForCreate(input.receipt_keys, loaded);
   const matchedOpIds = new Set(matchedCards.flatMap((card) => card.lines.map((line) => line.id)));
@@ -411,6 +415,7 @@ export async function createReceiptGroup(
   ).bind(publicId, dateCheck.date, createdVia, now, now, place));
   for (const key of input.receipt_keys) {
     const canonical = canonicalFromPfrKey(key);
+    const opToken = key.startsWith('op:') ? key.slice(3) : null;
     statements.push(db.prepare(
       `INSERT INTO receipt_membership (order_id, receipt_key, ledger_epoch, created_at)
        SELECT po.id, ?, s.value, ?
@@ -420,8 +425,14 @@ export async function createReceiptGroup(
           AND NOT EXISTS (SELECT 1 FROM receipt_membership WHERE receipt_key = ?)
           AND (? IS NULL OR NOT EXISTS (
             SELECT 1 FROM purchase_order_components WHERE pfr_canonical = ?
+          ))
+          AND (? IS NULL OR EXISTS (
+            SELECT 1 FROM operations o
+             WHERE o.receipt_identity_token = ?
+               AND o.kind NOT IN ('transfer_out', 'transfer_in')
+               AND (o.fiscal_receipt_id IS NULL OR length(trim(o.fiscal_receipt_id)) = 0)
           ))`,
-    ).bind(key, now, PURCHASE_ORDERS_EPOCH_KEY, publicId, key, canonical, canonical));
+    ).bind(key, now, PURCHASE_ORDERS_EPOCH_KEY, publicId, key, canonical, canonical, opToken, opToken));
   }
   statements.push(db.prepare(
     `INSERT INTO receipt_group_requests (
@@ -486,7 +497,6 @@ export async function listReceiptGroups(
   db: D1Database,
   query: { q: string; limit: number | null; cursor: number | null },
 ): Promise<{ groups: ReceiptGroup[]; next_cursor: number | null; limit: number | null }> {
-  await ensureReceiptIdentityTokens(db);
   const loaded = await loadLedger(db);
   const matched = loaded.manual
     .map((order) => projectOne(order, loaded))
@@ -496,7 +506,6 @@ export async function listReceiptGroups(
 }
 
 export async function getReceiptGroup(db: D1Database, id: number): Promise<ReceiptGroup> {
-  await ensureReceiptIdentityTokens(db);
   const loaded = await loadLedger(db);
   const order = loaded.manual.find((item) => item.id === id);
   if (!order) throw new ValidationError('RECEIPT_GROUP_NOT_FOUND', undefined, 404);
@@ -534,6 +543,9 @@ export async function unlinkReceiptGroupMember(
       group: projectManualGroup(order, remaining, loaded.operations, loaded.epoch, {
         ratesE9: loaded.ratesE9,
         baseCurrency: loaded.baseCurrency,
+        fxAnchorCurrency: loaded.currencyCatalog.fxAnchorCode,
+        currencyCatalog: loaded.currencyCatalog,
+        rules: loaded.groupRules,
       }),
       unlinked: true,
     };
@@ -637,17 +649,19 @@ export async function renameReceiptGroup(
   return { status: 200, replay: false, body };
 }
 
-/** Shared-claim statements for the provider-order PFR path. */
+/** Shared-claim statements for provider orders and manual groups. */
 export function pfrMembershipInsert(
   db: D1Database,
   orderId: number,
   canonical: string,
   now: string,
+  role: string | null = null,
+  label: string | null = null,
 ): D1PreparedStatement {
   const key = pfrMembershipKey(canonical);
   return db.prepare(
-    `INSERT INTO receipt_membership (order_id, receipt_key, ledger_epoch, created_at)
-     SELECT ?, ?, s.value, ?
+    `INSERT INTO receipt_membership (order_id, receipt_key, ledger_epoch, role, label, created_at)
+     SELECT ?, ?, s.value, ?, ?, ?
        FROM settings s
       WHERE s.key = ?
         AND EXISTS (
@@ -655,7 +669,19 @@ export function pfrMembershipInsert(
            WHERE order_id = ? AND pfr_canonical = ?
         )
         AND NOT EXISTS (SELECT 1 FROM receipt_membership WHERE receipt_key = ?)`,
-  ).bind(orderId, key, now, PURCHASE_ORDERS_EPOCH_KEY, orderId, canonical, key);
+  ).bind(orderId, key, role, label, now, PURCHASE_ORDERS_EPOCH_KEY, orderId, canonical, key);
+}
+
+export function pfrMembershipUpdateMeta(
+  db: D1Database,
+  orderId: number,
+  canonical: string,
+  role: string | null,
+  label: string | null,
+): D1PreparedStatement {
+  return db.prepare(
+    'UPDATE receipt_membership SET role = ?, label = ? WHERE order_id = ? AND receipt_key = ?',
+  ).bind(role, label, orderId, pfrMembershipKey(canonical));
 }
 
 export function pfrMembershipDelete(
@@ -668,34 +694,71 @@ export function pfrMembershipDelete(
   ).bind(orderId, pfrMembershipKey(canonical));
 }
 
+export function opMembershipInsert(
+  db: D1Database,
+  orderId: number,
+  token: string,
+  now: string,
+  role: string | null = null,
+  label: string | null = null,
+): D1PreparedStatement {
+  const key = operationMembershipKey(token);
+  return db.prepare(
+    `INSERT INTO receipt_membership (order_id, receipt_key, ledger_epoch, role, label, created_at)
+     SELECT ?, ?, s.value, ?, ?, ?
+       FROM settings s
+      WHERE s.key = ?
+        AND NOT EXISTS (SELECT 1 FROM receipt_membership WHERE receipt_key = ?)
+        AND EXISTS (
+          SELECT 1 FROM operations o
+           WHERE o.receipt_identity_token = ?
+             AND o.kind NOT IN ('transfer_out', 'transfer_in')
+             AND (o.fiscal_receipt_id IS NULL OR length(trim(o.fiscal_receipt_id)) = 0)
+        )`,
+  ).bind(orderId, key, role, label, now, PURCHASE_ORDERS_EPOCH_KEY, key, token);
+}
+
+export function opMembershipDelete(
+  db: D1Database,
+  orderId: number,
+  token: string,
+): D1PreparedStatement {
+  return db.prepare(
+    'DELETE FROM receipt_membership WHERE order_id = ? AND receipt_key = ?',
+  ).bind(orderId, operationMembershipKey(token));
+}
+
 export function abortIfPfrTaken(
   db: D1Database,
   canonical: string,
   exceptOrderId: number,
   exceptComponentId: number,
 ): D1PreparedStatement {
-  return db.prepare(
-    `INSERT INTO receipt_group_requests (
-       idempotency_key, operation, request_hash, status_code, response_json, created_at
-     )
-     SELECT 'pfr-conflict-guard-key', 'create',
-            'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-            201, '{}', 'bad'
-      WHERE EXISTS (
-        SELECT 1 FROM receipt_membership
-         WHERE receipt_key = ? AND order_id <> ?
-      ) OR EXISTS (
-        SELECT 1 FROM purchase_order_components
-         WHERE pfr_canonical = ? AND id <> ?
-      )`,
-  ).bind(pfrMembershipKey(canonical), exceptOrderId, canonical, exceptComponentId);
+  return abortIfIntegrity(
+    db,
+    `EXISTS (
+       SELECT 1 FROM receipt_membership
+        WHERE receipt_key = ? AND order_id <> ?
+     ) OR EXISTS (
+       SELECT 1 FROM purchase_order_components
+        WHERE pfr_canonical = ? AND id <> ?
+     )`,
+    pfrMembershipKey(canonical),
+    exceptOrderId,
+    canonical,
+    exceptComponentId,
+  );
+}
+
+export async function membershipOrderForKey(db: D1Database, receiptKey: string): Promise<number | null> {
+  const row = await db.prepare(
+    'SELECT order_id FROM receipt_membership WHERE receipt_key = ?',
+  ).bind(receiptKey).first<{ order_id: number }>();
+  return row?.order_id ?? null;
 }
 
 export async function membershipOrderForPfr(db: D1Database, canonical: string): Promise<number | null> {
-  const row = await db.prepare(
-    'SELECT order_id FROM receipt_membership WHERE receipt_key = ?',
-  ).bind(pfrMembershipKey(canonical)).first<{ order_id: number }>();
-  return row?.order_id ?? null;
+  return membershipOrderForKey(db, pfrMembershipKey(canonical));
 }
 
 export { operationMembershipKey };

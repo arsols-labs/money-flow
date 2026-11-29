@@ -1,10 +1,11 @@
 import { env } from 'cloudflare:test';
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import app from '../src/worker/index';
 import { createSessionCookie } from '../src/worker/auth';
 import type { Env } from '../src/worker/types';
 import { createReceiptGroup } from '../src/worker/receipt-groups';
 import { expectErrorCode } from './api-error-helpers';
+import { assertReceiptMembershipInvariants } from './receipt-membership-invariant';
 import { seedAllTestRules } from './seed-test-rules';
 
 let cookie: string;
@@ -33,6 +34,10 @@ beforeEach(async () => {
     ),
   ]);
   await seedAllTestRules(env.DB);
+});
+
+afterEach(async () => {
+  await assertReceiptMembershipInvariants(env.DB);
 });
 
 async function api(method: string, path: string, body?: unknown): Promise<Response> {
@@ -208,7 +213,8 @@ describe('receipt groups API', () => {
        VALUES (?, '2026-11-01', ?, 'expense', 'Replacement', 'Other shop', -1000, 'manual', 'https://receipts.example/new')`,
     ).bind(first.id, acc.id).run();
     const bare = await env.DB.prepare('SELECT receipt_identity_token FROM operations WHERE id = ?').bind(first.id).first<{ receipt_identity_token: string | null }>();
-    expect(bare?.receipt_identity_token).toBeNull();
+    expect(bare?.receipt_identity_token).toBeTruthy();
+    expect(`op:${bare?.receipt_identity_token}`).not.toBe(oldKey);
     const stale = await api('POST', '/api/v2/receipt-groups', {
       receipt_keys: [oldKey, keepKey], idempotency_key: 'idem-group-stale-token',
     });
@@ -297,7 +303,7 @@ describe('receipt groups API', () => {
     const dump = await full.json() as { tables: Record<string, unknown[]> };
     expect(dump.tables.receipt_membership.length).toBe(2);
     expect(dump.tables.receipt_group_requests.length).toBe(1);
-    expect(dump.tables.operations.some((row) => (row as { receipt_identity_token?: string | null }).receipt_identity_token)).toBe(false);
+    expect(dump.tables.operations.every((row) => typeof (row as { receipt_identity_token?: string | null }).receipt_identity_token === 'string')).toBe(true);
     const compat = await api('GET', '/api/v2/backup/export?compat=v2.35');
     const old = await compat.json() as { tables: Record<string, unknown>; omitted: { purchase_orders: number } };
     expect(old.tables.receipt_membership).toBeUndefined();
@@ -598,5 +604,76 @@ describe('receipt groups API', () => {
     ).bind(deliveryId).first<{ display_name: string | null }>();
     expect(deliveryRow?.display_name).toBe('Delivery only');
     expect(await ledger()).toEqual(before);
+  });
+
+  it('preserves full place/currency projection in unlinkReceiptGroupMember and mints tokens set-based', async () => {
+    const accEur = await account('EUR');
+    const accRsd = await account('RSD');
+    await env.DB.prepare(
+      `INSERT INTO fx_rates (code, rate_e9, updated_at) VALUES ('EUR', 1100000000, '2026-11-01T00:00:00Z'), ('RSD', 10000000, '2026-11-01T00:00:00Z')
+       ON CONFLICT(code) DO UPDATE SET rate_e9 = excluded.rate_e9`,
+    ).run();
+
+    const pharm = await operation(accRsd.id, {
+      date: '2026-11-07',
+      store: 'Apoteka Synth',
+      item: 'Medicine',
+      fiscal_receipt_id: 'SYNTH-UNLINK-PHARM',
+      receipt_url: null,
+      amount_minor: -1500,
+    });
+    const wolt = await operation(accRsd.id, {
+      date: '2026-11-07',
+      store: 'Wolt',
+      item: 'Fee',
+      fiscal_receipt_id: 'SYNTH-UNLINK-WOLT',
+      receipt_url: null,
+      amount_minor: -300,
+    });
+    const extra = await operation(accEur.id, {
+      date: '2026-11-07',
+      store: 'Apoteka Synth',
+      item: 'Cream',
+      fiscal_receipt_id: 'SYNTH-UNLINK-CREAM',
+      receipt_url: null,
+      amount_minor: -500,
+    });
+    const [k1, k2, k3] = await keysFor([pharm.id, wolt.id, extra.id]);
+    const created = await api('POST', '/api/v2/receipt-groups', {
+      receipt_keys: [k1, k2, k3],
+      idempotency_key: 'idem-unlink-proj-create',
+    });
+    expect(created.status).toBe(201);
+    const groupId = (await created.json() as { group: { id: number } }).group.id;
+
+    const unlinked = await api('DELETE', `/api/v2/receipt-groups/${groupId}/receipts/${encodeURIComponent(k3)}?idempotency_key=idem-unlink-proj-del`);
+    expect(unlinked.status).toBe(200);
+    const unlinkedGroup = (await unlinked.json() as { group: Record<string, unknown> }).group;
+    const fetched = await api('GET', `/api/v2/receipt-groups/${groupId}`);
+    expect(fetched.status).toBe(200);
+    const fetchedGroup = (await fetched.json() as { group: Record<string, unknown> }).group;
+    expect(unlinkedGroup).toEqual(fetchedGroup);
+
+    // Set-based token minting populates multiple non-fiscal operations with receipt_url in one UPDATE
+    const createdOps: number[] = [];
+    for (let i = 0; i < 6; i += 1) {
+      const op = await operation(accRsd.id, {
+        date: '2026-11-08',
+        store: `Token Shop ${i}`,
+        item: `Item ${i}`,
+        fiscal_receipt_id: null,
+        receipt_url: `https://receipt.test/batch/${i}`,
+        amount_minor: -(100 + i),
+      });
+      createdOps.push(op.id);
+    }
+    const listRes = await api('GET', '/api/v2/receipt-groups');
+    expect(listRes.status).toBe(200);
+    const tokens = await env.DB.prepare(
+      `SELECT id, receipt_identity_token FROM operations WHERE id IN (${createdOps.join(',')})`,
+    ).all<{ id: number; receipt_identity_token: string | null }>();
+    const minted = (tokens.results ?? []).map((r) => r.receipt_identity_token);
+    expect(minted.every((tok) => typeof tok === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(tok))).toBe(true);
+    expect(new Set(minted).size).toBe(createdOps.length);
   });
 });

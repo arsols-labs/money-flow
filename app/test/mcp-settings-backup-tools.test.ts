@@ -109,7 +109,7 @@ describe('setting_set', () => {
 
   it('writes nothing first, writes on confirm, replays, rejects a conflict and audits the client id', async () => {
     const args = { key: 'low_balance_threshold_minor', value: 500, idempotency_key: 'ok' };
-    const first = await call('setting_set', args);
+    const first = await call('setting_set', { ...args, auto_confirm: false });
     expect(first.result.structuredContent.resultType).toBe('input_required');
     expect(first.result.structuredContent.description).toContain('Confirm changing low_balance_threshold_minor from 0 to 500');
     expect(await setting('low_balance_threshold_minor')).toBe('0');

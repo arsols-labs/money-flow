@@ -172,6 +172,7 @@ describe('statement template MCP tools', () => {
     const pending = await call('template_create', {
       copy_from: 'us-bofa',
       id: 'copy-bofa',
+      auto_confirm: false,
       idempotency_key: 'create-pending',
     });
     expect(pending.result.structuredContent.written).toBe(false);
@@ -211,6 +212,20 @@ describe('statement template MCP tools', () => {
       idempotency_key: 'rename-other',
     }, { client: otherClientId });
     expect(other.result.structuredContent.error).toMatch(/auto_confirm is not accepted for template_update/);
+
+    // Omitting auto_confirm for a non-owner template cleanly falls back to two-step MRTR (no direct write)
+    const otherFallback = await call('template_update', {
+      template_id: 'copy-bofa',
+      label: 'Stolen without flag',
+      idempotency_key: 'rename-other-fallback',
+    }, { client: otherClientId });
+    expect(otherFallback.result.isError).toBeFalsy();
+    expect(otherFallback.result.structuredContent.resultType).toBe('input_required');
+    expect(otherFallback.result.structuredContent.written).toBe(false);
+    expect(JSON.parse(otherFallback.result.content[0].text).requestState).toBe(
+      otherFallback.result.structuredContent.requestState,
+    );
+
     const label = await env.DB.prepare(
       `SELECT json_extract(re.payload_json, '$.label') AS label FROM rule_entries re
        JOIN rule_sets rs ON rs.id = re.rule_set_id
@@ -551,5 +566,55 @@ describe('statement import MCP tools', () => {
     expect(xls.result.structuredContent.detected_template.id).toBe('rs-bps');
     expect(xls.result.structuredContent.rows).toHaveLength(1);
     expect(xls.result.structuredContent.rows[0].amount_minor).toBe(-1000);
+  });
+
+  it('supports UI statement_import_preview files/mapping/options parity, template documents in template_list, and pre-edited rows in statement_import_commit', async () => {
+    const accountId = await insertAccount('USD');
+
+    const listed = await call('template_list', {});
+    const firstTemplate = listed.result.structuredContent.templates.find((t: { id: string }) => t.id === 'us-bofa');
+    expect(firstTemplate.document).toBeDefined();
+    expect(firstTemplate.document.id).toBe('us-bofa');
+
+    // Preview with unmatched account returns IMPORT_ACCOUNT_REQUIRED AND includes raw files for interactive UI account mapping.
+    const rawCsv = 'MyDate,MyDesc,MyAmount\n2026-11-10,Coffee Shop,-4.50\n';
+    const unmatchedPreview = await call('statement_import_preview', {
+      filename: 'generic.csv',
+      content: rawCsv,
+      format: 'csv',
+      mapping: { date: 'MyDate', description: 'MyDesc', amount: 'MyAmount' },
+      options: { delimiter: ',', decimal_separator: '.', date_format: 'YYYY-MM-DD', default_currency: 'USD' },
+    });
+    expect(unmatchedPreview.result.isError).toBe(true);
+    expect(unmatchedPreview.result.structuredContent.code).toBe('IMPORT_ACCOUNT_REQUIRED');
+    expect(Array.isArray(unmatchedPreview.result.structuredContent.files)).toBe(true);
+    expect(unmatchedPreview.result.structuredContent.files[0].statements[0].rows).toHaveLength(1);
+
+    // Commit pre-edited rows directly via auto_confirm: true
+    const row = unmatchedPreview.result.structuredContent.files[0].statements[0].rows[0];
+    const committed = await call('statement_import_commit', {
+      idempotency_key: 'ui-rows-commit-1',
+      category_mode: 'manual',
+      file_count: 1,
+      files: [{ filename: 'generic.csv', preset_id: 'generic' }],
+      rows: [
+        {
+          include: true,
+          account_id: accountId,
+          date: row.date,
+          amount_minor: row.amount_minor,
+          currency: 'USD',
+          kind: 'expense',
+          item: row.description,
+          statement_description: row.description,
+          category: 'Coffee',
+        },
+      ],
+      auto_confirm: true,
+    });
+    expect(committed.result.isError, JSON.stringify(committed.result)).toBeFalsy();
+    expect(committed.result.structuredContent.written).toBe(true);
+    expect(committed.result.structuredContent.added).toBe(1);
+    expect(committed.result.structuredContent.batch_id).toEqual(expect.any(Number));
   });
 });

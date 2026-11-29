@@ -11,6 +11,14 @@ import {
 } from '../shared/statement-import/types';
 import { ValidationError } from './api-error';
 import {
+  categoryMode,
+  commitFiles,
+  commitRow,
+  fileFormat,
+  mappingFrom,
+  optionsFrom,
+} from './statement-import-validation';
+import {
   commitStatementImport,
   getImportBatch,
   previewStatementImport,
@@ -75,6 +83,8 @@ const WRITE_OUTPUT = {
   error: { type: 'string' },
 };
 
+import { buildMcpToolUiMeta } from './mcp-assets';
+
 export function statementMcpToolDefinitions(notes: { mrtr: string; noAutoConfirm: string }) {
   return [
     {
@@ -82,6 +92,10 @@ export function statementMcpToolDefinitions(notes: { mrtr: string; noAutoConfirm
       description: 'List statement templates saved in active D1 rules for this ledger. An empty list is normal; no built-in template catalog is installed.',
       inputSchema: { type: 'object', properties: {} },
       outputSchema: { type: 'object', properties: { templates: { type: 'array', items: { type: 'object' } }, error: { type: 'string' } } },
+      _meta: buildMcpToolUiMeta({
+        resourceUri: 'ui://money-flow/app',
+        visibility: ['model', 'app'],
+      }),
     },
     {
       name: 'template_get',
@@ -104,6 +118,9 @@ export function statementMcpToolDefinitions(notes: { mrtr: string; noAutoConfirm
           content_base64: { type: 'string', description: `Base64 of the file. Decoded size must be at most ${STATEMENT_IMPORT_MAX_FILE_BYTES} bytes (1 MiB), the same raw cap as upload_id.` },
           upload_id: { type: 'string', description: 'Id from statement_import_upload_create after the client PUT the bytes.' },
           template_id: { type: 'string', description: 'Saved D1 template id. Omitted templates are detected when exactly one template matches.' },
+          format: { type: 'string', description: 'Optional explicit format hint (auto, csv, ofx, qfx, camt053, xls, pdf).' },
+          mapping: { type: 'object', description: 'Optional generic CSV column mapping object.' },
+          options: { type: 'object', description: 'Optional generic CSV parsing options.' },
           account_id: { type: 'number' },
           category_mode: { type: 'string', enum: ['manual', 'rules'] },
           idempotency_key: { type: 'string', description: 'Key statement_import_commit must repeat with requestState. Generated when omitted.' },
@@ -114,6 +131,7 @@ export function statementMcpToolDefinitions(notes: { mrtr: string; noAutoConfirm
         properties: {
           detected_template: { type: 'object' },
           account_mapping: { type: 'array', items: { type: 'object' } },
+          files: { type: 'array', items: { type: 'object' } },
           rows: { type: 'array', items: { type: 'object' } },
           duplicates: { type: 'number' },
           totals: { type: 'array', items: { type: 'object' } },
@@ -125,7 +143,7 @@ export function statementMcpToolDefinitions(notes: { mrtr: string; noAutoConfirm
     },
     {
       name: 'template_create',
-      description: 'Create a D1 statement template, or copy an existing saved template (copy_from) under a new id. The document is checked with the same strict template schema as the app. auto_confirm is accepted: an authenticated client may pass auto_confirm true to save immediately. ' + notes.mrtr,
+      description: 'Create a D1 statement template, or copy an existing saved template (copy_from) under a new id. The document is checked with the same strict template schema as the app.' + notes.mrtr,
       inputSchema: {
         type: 'object',
         properties: {
@@ -142,7 +160,7 @@ export function statementMcpToolDefinitions(notes: { mrtr: string; noAutoConfirm
     },
     {
       name: 'template_update',
-      description: 'Update a saved D1 statement template (label and/or document). auto_confirm is accepted only when this MCP client created the template and it has not been used in an import batch. Otherwise a human confirmation through requestState is required. ' + notes.mrtr,
+      description: 'Update a saved D1 statement template (label and/or document). Single-step authenticated execution applies only when this MCP client created the template and it has not been used in an import batch; otherwise two-step confirmation via requestState is required and auto_confirm is refused.' + notes.mrtr,
       inputSchema: {
         type: 'object',
         properties: {
@@ -191,7 +209,7 @@ export function statementMcpToolDefinitions(notes: { mrtr: string; noAutoConfirm
     },
     {
       name: 'statement_import_commit',
-      description: 'Book the statement preview. Pass requestState from statement_import_preview, or pass the file again with auto_confirm true. Duplicates are skipped. The result includes added, skipped_duplicates, batch_id, and where to view or undo the batch. auto_confirm is accepted for an authenticated client. ' + notes.mrtr,
+      description: 'Book a bank statement import. Pass requestState from statement_import_preview, or pass the file directly with an authenticated client. Duplicates are skipped. The result includes added, skipped_duplicates, batch_id, and where to view or undo the batch.' + notes.mrtr,
       inputSchema: {
         type: 'object',
         properties: {
@@ -202,6 +220,9 @@ export function statementMcpToolDefinitions(notes: { mrtr: string; noAutoConfirm
           template_id: { type: 'string' },
           account_id: { type: 'number' },
           category_mode: { type: 'string', enum: ['manual', 'rules'] },
+          file_count: { type: 'number' },
+          files: { type: 'array', items: { type: 'object' } },
+          rows: { type: 'array', items: { type: 'object' } },
           idempotency_key: { type: 'string' },
           requestState: { type: 'string' },
         },
@@ -285,6 +306,7 @@ export async function readStatementTemplateTool(
         format: row.format,
         source: 'user',
         readonly: false,
+        document: row.document,
         created_via: row.createdVia,
         used: row.usedBatchId != null,
         created_at: row.createdAt,
@@ -443,8 +465,10 @@ export async function prepareStatementImport(
     const file = await loadStatementFile(db, args);
     const templates = await catalog(db);
     const explicit = typeof args.template_id === 'string' && args.template_id.trim() ? args.template_id.trim() : null;
-    const format = typeof args.format === 'string' ? args.format : null;
-    const templateId = explicit ?? detectTemplateId(templates, file.text, file.bytes, format, file.filename);
+    const format = fileFormat(args.format);
+    const mapping = mappingFrom(args.mapping);
+    const options = optionsFrom(args.options);
+    const templateId = explicit ?? detectTemplateId(templates, file.text, file.bytes, format === 'auto' ? null : format, file.filename);
     const accountId = args.account_id;
     if (accountId !== undefined && accountId !== null && (typeof accountId !== 'number' || !Number.isInteger(accountId) || accountId < 1)) {
       throw new ValidationError('ACCOUNT_ID_REQUIRED');
@@ -452,13 +476,13 @@ export async function prepareStatementImport(
     const mode = categoryModeOf(args.category_mode);
     const preview = await previewStatementImport(db, mode, [{
       filename: file.filename,
-      format: 'auto',
+      format,
       presetId: templateId,
       text: file.text,
       bytes: file.bytes,
-      encoding: null,
-      mapping: null,
-      options: null,
+      encoding: options?.encoding ?? null,
+      mapping,
+      options,
       xlsLayout: null,
       accountId: typeof accountId === 'number' ? accountId : null,
       accountHint: null,
@@ -550,6 +574,7 @@ function shapePreview(
     detected_template: template ? { id: template.id, label: template.label, source: template.source, format: template.document.format } : null,
     detected_format: detectedFormat,
     account_mapping: mapping,
+    files: preview.files,
     rows,
     duplicates,
     totals: [...totals.values()],
@@ -680,6 +705,32 @@ export async function validateStatementWrite(
       };
     }
     if (name === 'statement_import_commit') {
+      if (Array.isArray(args.rows)) {
+        const mode = categoryMode(args.category_mode ?? 'manual');
+        if (args.rows.length > STATEMENT_IMPORT_MAX_ROWS) {
+          throw new ValidationError('IMPORT_TOO_LARGE', { scope: 'rows', limit: STATEMENT_IMPORT_MAX_ROWS });
+        }
+        const fileCount = args.file_count === undefined ? 0 : args.file_count;
+        if (typeof fileCount !== 'number' || !Number.isInteger(fileCount) || fileCount < 0 || fileCount > STATEMENT_IMPORT_MAX_FILES) {
+          throw new ValidationError('IMPORT_TOO_LARGE', { scope: 'files', limit: STATEMENT_IMPORT_MAX_FILES });
+        }
+        const rows = args.rows.map((row) => commitRow(row));
+        const files = commitFiles(args.files) ?? [];
+        const fileNames = files.map((file) => file.filename).join(', ');
+        return {
+          description: `Confirm statement import of ${rows.length} row(s)${fileNames ? ` from ${fileNames}` : ''}.`,
+          confirmedArgs: {
+            idempotency_key: idempotencyKey,
+            category_mode: mode,
+            file_count: fileCount,
+            files,
+            rows,
+            upload_ids: [],
+            duplicate_count: 0,
+          },
+          uploadIds: [],
+        };
+      }
       const prepared = await prepareStatementImport(db, args, idempotencyKey);
       if (!prepared.ok) return { error: `${prepared.code}: ${prepared.message}` };
       return {

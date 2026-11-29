@@ -75,6 +75,25 @@ describe('SQL splitter', () => {
       "INSERT INTO t (note) VALUES ('a;b')",
     ]);
   });
+
+  it('keeps CREATE TRIGGER blocks with internal semicolons, CASE/END, and quoted END intact', () => {
+    const parts = splitSqlStatements(`
+      ALTER TABLE t ADD COLUMN c TEXT;
+      CREATE TRIGGER trg_example AFTER INSERT ON t
+      BEGIN
+        -- comment END;
+        UPDATE t SET c = CASE WHEN NEW.c IS NULL THEN 'END;' ELSE NEW.c END WHERE id = NEW.id;
+        DELETE FROM other WHERE ref_id = NEW.id;
+      END;
+      CREATE TABLE t2 (id INTEGER);
+    `);
+    expect(parts).toHaveLength(3);
+    expect(parts[0]).toBe('ALTER TABLE t ADD COLUMN c TEXT');
+    expect(parts[1]).toContain('CREATE TRIGGER trg_example AFTER INSERT ON t');
+    expect(parts[1]).toContain('DELETE FROM other WHERE ref_id = NEW.id;');
+    expect(parts[1]).toMatch(/\bEND$/);
+    expect(parts[2]).toBe('CREATE TABLE t2 (id INTEGER)');
+  });
 });
 
 describe('DEMO_MODE session isolation', { timeout: 30_000 }, () => {

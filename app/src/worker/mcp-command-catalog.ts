@@ -23,6 +23,7 @@ export interface McpCommandCatalogEntry {
   readonly name: string;
   readonly group: McpCommandGroup;
   readonly access: McpToolAccess;
+  readonly destructive: boolean;
   readonly purpose: string;
   readonly whenToCall: string;
   readonly whenNotToCall: string;
@@ -30,15 +31,17 @@ export interface McpCommandCatalogEntry {
   readonly confirmationPolicy: string;
 }
 
+type RawCatalogEntry = Omit<McpCommandCatalogEntry, 'destructive'>;
+
 const READ_CONFIRMATION_POLICY = 'Not applicable; requires read scope and does not post financial operations or change account balances.';
 
 const STANDARD_MRTR_CONFIRMATION_POLICY =
-  'Requires human confirmation via requestState by default; authenticated clients may pass auto_confirm: true to apply immediately without human confirmation.';
+  'Authenticated clients execute in one call by default (hosts confirm natively via destructiveHint=true); pass auto_confirm: false or call anonymously to request a two-step requestState preview.';
 
 const ALWAYS_REQUIRED_MRTR_CONFIRMATION_POLICY =
   'Always requires human confirmation via requestState; auto_confirm is omitted from tools/list and rejected at runtime.';
 
-export const MCP_COMMAND_CATALOG: readonly McpCommandCatalogEntry[] = [
+const RAW_MCP_COMMAND_CATALOG: readonly RawCatalogEntry[] = [
   // Core read tools
   {
     name: 'accounts_list',
@@ -95,7 +98,7 @@ export const MCP_COMMAND_CATALOG: readonly McpCommandCatalogEntry[] = [
     group: 'operations',
     access: 'read',
     purpose: 'Lists the recorded financial operations and their ledger and receipt references.',
-    whenToCall: 'Call to inspect ledger history or find operation IDs before updating, linking, or deleting them; this MCP tool exposes no filtering or pagination arguments.',
+    whenToCall: 'Call to inspect ledger history or find operation IDs before updating, linking, or deleting them; supports optional limit (1..500, defaults to 100), offset, q search, and has_receipt filtering.',
     whenNotToCall: 'not stated',
     writeConfirmation: 'not_applicable',
     confirmationPolicy: READ_CONFIRMATION_POLICY,
@@ -117,6 +120,36 @@ export const MCP_COMMAND_CATALOG: readonly McpCommandCatalogEntry[] = [
     purpose: 'Returns aggregated spending, income, category breakdowns, and monthly trends for a date range or account.',
     whenToCall: 'Call to analyze income, spending, categories, merchants, and trends with optional date, account, currency, category, merchant, and text filters.',
     whenNotToCall: 'Do not call before currencies, an FX anchor, and base currency are configured; do not supply q longer than 200 characters or eight tokens, filters with more than 32 values, or filter values longer than 128 characters.',
+    writeConfirmation: 'not_applicable',
+    confirmationPolicy: READ_CONFIRMATION_POLICY,
+  },
+  {
+    name: 'money_flow_open',
+    group: 'workspace',
+    access: 'read',
+    purpose: 'Opens the interactive Money Flow MCP App dashboard with hydrated runtime config, settings, accounts, FX rates, and initial Pulse or Analytics data.',
+    whenToCall: 'Call to launch or focus the interactive Money Flow UI (inline card, side pane, or full view); all arguments are optional and default to the Pulse overview.',
+    whenNotToCall: 'Do not pass tabs outside pulse, analytics, or data.',
+    writeConfirmation: 'not_applicable',
+    confirmationPolicy: READ_CONFIRMATION_POLICY,
+  },
+  {
+    name: 'app_bootstrap',
+    group: 'workspace',
+    access: 'read',
+    purpose: 'Loads runtime configuration, workspace settings, accounts, FX rates, and optional forecast snapshot in a single read call for the MCP App UI.',
+    whenToCall: 'Used by the MCP App UI or read clients to initialize shared configuration, accounts, and FX rates in one round-trip.',
+    whenNotToCall: 'not stated',
+    writeConfirmation: 'not_applicable',
+    confirmationPolicy: READ_CONFIRMATION_POLICY,
+  },
+  {
+    name: 'app_locale_get',
+    group: 'workspace',
+    access: 'read',
+    purpose: 'Returns the canonical UI translation bundle for one of the 7 supported languages (en, ru, de, fr, es, pt, sr).',
+    whenToCall: 'Used by the MCP App UI to lazy-load a non-English interface translation catalog matching hostContext.locale or user language selection.',
+    whenNotToCall: 'not stated',
     writeConfirmation: 'not_applicable',
     confirmationPolicy: READ_CONFIRMATION_POLICY,
   },
@@ -474,6 +507,16 @@ export const MCP_COMMAND_CATALOG: readonly McpCommandCatalogEntry[] = [
     confirmationPolicy: STANDARD_MRTR_CONFIRMATION_POLICY,
   },
   {
+    name: 'account_balance_confirm',
+    group: 'accounts',
+    access: 'write',
+    purpose: 'Attests that the stored balance of an account matches the bank without changing its amount.',
+    whenToCall: 'Call after checking an account with its bank when the amount is unchanged and only balance_updated_at should be refreshed.',
+    whenNotToCall: 'Do not call when the balance amount changed; use balance_correct instead.',
+    writeConfirmation: 'optional_auto_confirm',
+    confirmationPolicy: STANDARD_MRTR_CONFIRMATION_POLICY,
+  },
+  {
     name: 'setting_set',
     group: 'workspace',
     access: 'write',
@@ -519,6 +562,76 @@ export const MCP_COMMAND_CATALOG: readonly McpCommandCatalogEntry[] = [
     whenNotToCall: 'not stated',
     writeConfirmation: 'not_applicable',
     confirmationPolicy: READ_CONFIRMATION_POLICY,
+  },
+  {
+    name: 'statement_import_presets',
+    group: 'statements',
+    access: 'read',
+    purpose: 'Lists active statement import presets together with file, row, and request size limits.',
+    whenToCall: 'Call before previewing or displaying bank statement import options in the Data view.',
+    whenNotToCall: 'not stated',
+    writeConfirmation: 'not_applicable',
+    confirmationPolicy: READ_CONFIRMATION_POLICY,
+  },
+  {
+    name: 'statement_imports_list',
+    group: 'statements',
+    access: 'read',
+    purpose: 'Lists committed statement import batches with timestamps, file names, presets, and row counts.',
+    whenToCall: 'Call to inspect past statement imports or locate a batch_id before inspecting details or undoing an import.',
+    whenNotToCall: 'not stated',
+    writeConfirmation: 'not_applicable',
+    confirmationPolicy: READ_CONFIRMATION_POLICY,
+  },
+  {
+    name: 'statement_import_get',
+    group: 'statements',
+    access: 'read',
+    purpose: 'Reads one statement import batch together with the operations created by that import.',
+    whenToCall: 'Call to inspect full details and imported rows for a specific batch_id.',
+    whenNotToCall: 'Do not call without a positive integer batch_id from statement_imports_list.',
+    writeConfirmation: 'not_applicable',
+    confirmationPolicy: READ_CONFIRMATION_POLICY,
+  },
+  {
+    name: 'category_rules_list',
+    group: 'statements',
+    access: 'read',
+    purpose: 'Lists user-defined category auto-assignment rules used during statement imports.',
+    whenToCall: 'Call to inspect active statement categorization rules and priorities.',
+    whenNotToCall: 'not stated',
+    writeConfirmation: 'not_applicable',
+    confirmationPolicy: READ_CONFIRMATION_POLICY,
+  },
+  {
+    name: 'category_rule_create',
+    group: 'statements',
+    access: 'write',
+    purpose: 'Creates a statement categorization auto-assignment rule in active D1 rules.',
+    whenToCall: 'Call to add a pattern-to-category mapping used during statement imports.',
+    whenNotToCall: 'Do not supply a subcategory without a category or a priority outside 0..1000000.',
+    writeConfirmation: 'optional_auto_confirm',
+    confirmationPolicy: STANDARD_MRTR_CONFIRMATION_POLICY,
+  },
+  {
+    name: 'category_rule_update',
+    group: 'statements',
+    access: 'write',
+    purpose: 'Updates an existing statement categorization rule pattern, field, category, or priority.',
+    whenToCall: 'Call to edit or reorder an existing statement categorization rule by rule_id.',
+    whenNotToCall: 'Do not call without rule_id and at least one field to update.',
+    writeConfirmation: 'optional_auto_confirm',
+    confirmationPolicy: STANDARD_MRTR_CONFIRMATION_POLICY,
+  },
+  {
+    name: 'category_rule_delete',
+    group: 'statements',
+    access: 'write',
+    purpose: 'Deletes a statement categorization rule by rule_id.',
+    whenToCall: 'Call to remove an obsolete statement categorization rule.',
+    whenNotToCall: 'Do not call for a missing rule_id or to delete operations; posted operations stay unchanged.',
+    writeConfirmation: 'always_required',
+    confirmationPolicy: ALWAYS_REQUIRED_MRTR_CONFIRMATION_POLICY,
   },
   {
     name: 'template_get',
@@ -644,9 +757,9 @@ export const MCP_COMMAND_CATALOG: readonly McpCommandCatalogEntry[] = [
     name: 'purchase_order_update',
     group: 'purchase-orders',
     access: 'write',
-    purpose: 'Updates the order date, reference total, source, reference, or note on an existing provider purchase order.',
-    whenToCall: 'Call to edit provider order metadata without changing its identity or posting money.',
-    whenNotToCall: 'Do not change provider or provider_order_id (ORDER_FIELD_INVALID); they identify the existing order.',
+    purpose: 'Updates metadata and optionally replaces linked receipts or components declaratively on an existing provider purchase order.',
+    whenToCall: 'Call to edit metadata or declaratively sync linked PFR, operation, and expected components using expected_revision.',
+    whenNotToCall: 'Do not change provider or provider_order_id (ORDER_FIELD_INVALID), or pass receipt_keys/components without expected_revision (ORDER_STALE).',
     writeConfirmation: 'optional_auto_confirm',
     confirmationPolicy: STANDARD_MRTR_CONFIRMATION_POLICY,
   },
@@ -654,10 +767,10 @@ export const MCP_COMMAND_CATALOG: readonly McpCommandCatalogEntry[] = [
     name: 'purchase_order_component_link',
     group: 'purchase-orders',
     access: 'write',
-    purpose: 'Links an existing fiscal receipt or a non-posted expected component to a provider purchase order.',
-    whenToCall: 'Call to attach an ungrouped PFR receipt or an expected signed amount to an existing provider order; it creates no ledger operation.',
+    purpose: 'Links an existing fiscal receipt, non-fiscal operation (by operation_id or op:<token> key), or non-posted expected component to a provider purchase order.',
+    whenToCall: 'Call to attach an ungrouped PFR receipt, a non-fiscal operation (e.g., adjustment or delivery fee without PFR), or an expected signed amount to an existing provider order; creates no ledger operation.',
     whenNotToCall:
-      'Do not call with target_kind "operation" or an existing operation_id (OPERATION_LINK_UNSUPPORTED), or with a PFR already attached to an order (DOCUMENT_ALREADY_IN_ORDER) or manual receipt group (RECEIPT_ALREADY_GROUPED).',
+      'Do not call with a receipt or operation already attached to another order or manual receipt group (DOCUMENT_ALREADY_IN_ORDER or RECEIPT_ALREADY_GROUPED).',
     writeConfirmation: 'optional_auto_confirm',
     confirmationPolicy: STANDARD_MRTR_CONFIRMATION_POLICY,
   },
@@ -665,9 +778,9 @@ export const MCP_COMMAND_CATALOG: readonly McpCommandCatalogEntry[] = [
     name: 'purchase_order_component_update',
     group: 'purchase-orders',
     access: 'write',
-    purpose: 'Updates the role or label of a component, relinks a PFR component, or edits an expected amount and currency.',
-    whenToCall: 'Call to correct an existing component without changing underlying financial operations.',
-    whenNotToCall: 'Do not mix expected amount or currency fields into a PFR component, supply fiscal_receipt_id for an expected component, or relink to a receipt already claimed by another group or order.',
+    purpose: 'Updates the role or label of a component or op-linked receipt, relinks a PFR component, or edits an expected amount and currency.',
+    whenToCall: 'Call with component_id or receipt_key to correct an existing component without changing underlying financial operations.',
+    whenNotToCall: 'Do not mix expected amount or currency fields into a PFR/operation component, or pass both component_id and receipt_key.',
     writeConfirmation: 'optional_auto_confirm',
     confirmationPolicy: STANDARD_MRTR_CONFIRMATION_POLICY,
   },
@@ -675,8 +788,8 @@ export const MCP_COMMAND_CATALOG: readonly McpCommandCatalogEntry[] = [
     name: 'purchase_order_component_reconfirm',
     group: 'purchase-orders',
     access: 'write',
-    purpose: 'Reconciles a pending operation component against another operation, though operation linking is currently unsupported.',
-    whenToCall: 'Do not call in the current runtime because operation-linking flows are disabled.',
+    purpose: 'Legacy unsupported stub for operation fingerprint reconfirmation.',
+    whenToCall: 'Do not call; non-fiscal operations link directly by persistent receipt_identity_token and require no fingerprint reconfirmation.',
     whenNotToCall:
       'Never call; validatePurchaseOrderWrite unconditionally rejects requests with OPERATION_LINK_UNSUPPORTED.',
     writeConfirmation: 'unsupported',
@@ -687,9 +800,9 @@ export const MCP_COMMAND_CATALOG: readonly McpCommandCatalogEntry[] = [
     name: 'purchase_order_component_unlink',
     group: 'purchase-orders',
     access: 'write',
-    purpose: 'Detaches a component from a purchase order while preserving underlying ledger operations.',
-    whenToCall: 'Call to remove a component association from a purchase order without deleting ledger operations.',
-    whenNotToCall: 'Do not call with a component_id outside the specified provider order (COMPONENT_NOT_FOUND), or to reverse money; operations are preserved.',
+    purpose: 'Detaches a component or op-linked receipt from a purchase order while preserving underlying ledger operations.',
+    whenToCall: 'Call with component_id or receipt_key to remove a component association from a purchase order without deleting ledger operations.',
+    whenNotToCall: 'Do not call with an id outside the specified provider order (COMPONENT_NOT_FOUND), or to reverse money; operations are preserved.',
     writeConfirmation: 'always_required',
     confirmationPolicy: ALWAYS_REQUIRED_MRTR_CONFIRMATION_POLICY,
   },
@@ -722,6 +835,16 @@ export const MCP_COMMAND_CATALOG: readonly McpCommandCatalogEntry[] = [
     purpose: 'Retrieves a single manual receipt group by ID along with its member receipts.',
     whenToCall: 'Call to inspect full details and member keys of a specific manual receipt group.',
     whenNotToCall: 'Do not call for a provider order; this path requires a manual group (RECEIPT_GROUP_NOT_FOUND).',
+    writeConfirmation: 'not_applicable',
+    confirmationPolicy: READ_CONFIRMATION_POLICY,
+  },
+  {
+    name: 'receipts_integrity_report',
+    group: 'receipt-groups',
+    access: 'read',
+    purpose: 'Reports receipt invariant violations, operation fiscal hygiene warnings, order/group anomalies, and orphan adjustment candidates.',
+    whenToCall: 'Call as a read-only diagnostic check after receipt processing or grouping changes, or when investigating mismatched orders or ungrouped adjustments.',
+    whenNotToCall: 'Do not call expecting automatic repairs; this is a pure read-only report.',
     writeConfirmation: 'not_applicable',
     confirmationPolicy: READ_CONFIRMATION_POLICY,
   },
@@ -764,8 +887,8 @@ export const MCP_COMMAND_CATALOG: readonly McpCommandCatalogEntry[] = [
     whenToCall: 'Call to set a custom display name on a manual receipt group or reset name to null to use the derived label.',
     whenNotToCall:
       'Do not clear name when no member receipt can supply a fallback place label (RECEIPT_GROUP_PLACE_REQUIRED).',
-    writeConfirmation: 'always_required',
-    confirmationPolicy: ALWAYS_REQUIRED_MRTR_CONFIRMATION_POLICY,
+    writeConfirmation: 'optional_auto_confirm',
+    confirmationPolicy: STANDARD_MRTR_CONFIRMATION_POLICY,
   },
 
   // Rules & recurring policies tools
@@ -942,6 +1065,11 @@ export const MCP_COMMAND_CATALOG: readonly McpCommandCatalogEntry[] = [
     confirmationPolicy: STANDARD_MRTR_CONFIRMATION_POLICY,
   },
 ] as const;
+
+export const MCP_COMMAND_CATALOG: readonly McpCommandCatalogEntry[] = RAW_MCP_COMMAND_CATALOG.map((entry) => ({
+  ...entry,
+  destructive: entry.access === 'write',
+}));
 
 export const MCP_COMMAND_CATALOG_BY_NAME: ReadonlyMap<string, McpCommandCatalogEntry> = new Map(
   MCP_COMMAND_CATALOG.map((entry) => [entry.name, entry])

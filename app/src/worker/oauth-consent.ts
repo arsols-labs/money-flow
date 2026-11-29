@@ -145,12 +145,16 @@ export async function verifyConsentCsrfToken(
   return timingSafeEqualString(sigHex, expectedSigHex);
 }
 
-/** How long a successful consent keeps its single-use marker. KV has no compare-and-swap. */
-export const CONSENT_ONCE_TTL_SECONDS = 600;
+/**
+ * How long a successful consent keeps its single-use marker in D1.
+ * Covers the 10-minute CSRF maxAge (600 s), the 60 s future clock-skew window,
+ * plus 5 s sub-second rounding slack so pruning cannot retire an active token.
+ */
+export const CONSENT_ONCE_TTL_SECONDS = 665;
 
 /**
- * KV key for one use of a consent CSRF token. Keyed on the HMAC, not the timestamp,
- * so the key does not contain state or the redirect URI.
+ * Atomic nonce key for one use of a consent CSRF token. Keyed on the HMAC, not
+ * the timestamp, so the key does not contain state or the redirect URI.
  * Returns null when the token has no signature component.
  */
 export function consentOnceKey(csrfToken: string): string | null {

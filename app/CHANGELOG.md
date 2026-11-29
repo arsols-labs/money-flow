@@ -2,6 +2,51 @@
 
 All notable changes to the Money Flow app are documented here.
 
+## 2.55.16 - 2026-11-29
+
+### Added
+
+- **Interactive MCP Apps (`@modelcontextprotocol/ext-apps` / SEP-1865)**:
+  - Unified `ui://money-flow/app` (`money_flow_open`) embedding Pulse, Analytics, full Data read/write parity, inline bank statement import, and capability-gated AI context actions inside compatible MCP chat hosts.
+  - Rebuilt `ui://money-flow/write-confirm` with v2 AA semantic design tokens and 7 UI locales, replacing legacy standalone MCP widgets.
+  - Single-file build pipeline (`npm run build:mcp` / `vite.mcp.config.ts`) enforcing bundle size budgets and strict CSP (`connectDomains: []`, plus `X-Frame-Options: DENY` / `frame-ancestors 'none'` on `/mcp-apps/*` in `public/_headers`), while keeping `#/access` (OAuth clients/tokens) and `#/data/backup` as PWA-only external-link cards.
+  - Dynamic `app_origin` resolution (`resolveOrigin` in `money_flow_open` and `app_bootstrap`) with fail-closed `http(s)` origin validation in `McpExternalLinkCard`, so PWA external links route to each self-hosted or demo Worker's own origin.
+- **Unified receipt membership invariants & integrity reporting (`0030_receipt_membership_invariants.sql`)**:
+  - Added `role` and `label` columns on `receipt_membership`, optimistic-concurrency `revision` on `purchase_orders`, `integrity_guard` check table, and eager UUIDv4 `receipt_identity_token` minting + D1 cleanup/guard triggers on `operations`.
+  - Added declarative purchase-order updates, receipt hygiene warnings, unified provider order group cards across Data and Analytics, and the `receipts_integrity_report` API endpoint and MCP tool.
+- **UI & layout improvements**:
+  - Balanced dashboard layout rows, added opt-in card scroll, paginated Data Operations, and kept the Operations create form visible on desktop when the list is empty.
+- **Verification & lint coverage**:
+  - Added ESLint React UI linting (`npm run lint`), split pure-Node unit tests (`test:unit`) from happy-dom interactive UI component tests (`test:ui`) and workerd integration tests (`test:worker`), and added incremental migration upgrade-path and security-invariant test coverage.
+
+### Security & Compliance
+
+- **Atomic D1 OAuth consent CSRF nonces (`0031_oauth_consent_nonces.sql`)**: replaced non-atomic KV check-then-set markers with an `oauth_consent_nonces` primary-key claim table in D1 to eliminate concurrent consent-submit race conditions.
+- **MCP & OAuth compliance hardening**: RFC 8414 / OIDC + RFC 9728 Protected Resource Metadata discovery, DCR per-client redirect binding (including Google Connected Apps sandbox/test redirects), complete MCP tool annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), single-step authenticated non-destructive writes with `TextContent` MRTR destructive confirmations, `resources/templates/list`, widget metadata aliases (`widgetAccessible`, `openai/outputTemplate`, `com.google.antigravity/ui`), and `DemoSession` schema version `32` upgrade support.
+
+### Changed
+
+- Updated packaged MCP skills (`money-flow-receipt-processor`, `money-flow-fx-rate-updater`, `money-flow-bank-statement-import`) for unified receipt grouping, Gmail/Drive receipt references, and current MCP tool flows.
+- Aligned the supported Node.js requirement to **22.13+** (`engines.node >=22.13.0`) across `app/package.json`, setup preflight (`setup.sh` / `run.mjs`), and documentation to match the Wrangler v4, Vitest v5, and ESLint v10 toolchain.
+- Updated runtime and development dependencies (`@cloudflare/workers-oauth-provider`, `@modelcontextprotocol/ext-apps`, `hono`, `i18next`, `lucide-react`, `react`, `recharts`, `unpdf`, `vitest`, `wrangler`, etc.) and bumped app package version to `2.55.16`.
+
+### Database
+
+`0001_initial_schema.sql` and `0021` through `0029` are unchanged. New strictly additive, forward-only migrations applied after `0029`:
+
+- `0030_receipt_membership_invariants.sql`
+- `0031_oauth_consent_nonces.sql`
+
+### Upgrading
+
+From your clone on `main` (with an existing `wrangler.local.jsonc`):
+
+```bash
+git pull && cd app && npm run update
+```
+
+Preview without making changes using `npm run update -- --dry-run`. Do not replace `0001_initial_schema.sql` on a database that already applied it.
+
 ## 2.47.3 - 2026-11-23
 
 ### Fixed

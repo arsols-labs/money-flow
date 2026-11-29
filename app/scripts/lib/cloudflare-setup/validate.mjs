@@ -1,5 +1,7 @@
 import {
   HOSTNAME_MODES,
+  MIN_NODE_MAJOR,
+  MIN_NODE_MINOR,
   RESERVED_PRODUCTION_HOST_MARKERS,
   RESERVED_PRODUCTION_RATE_LIMIT_IDS,
   RESERVED_PRODUCTION_RESOURCE_IDS,
@@ -173,6 +175,29 @@ export function validateResourceId(id, label = 'resource id') {
 }
 
 export function parseNodeMajor(version = process.versions.node) {
-  const major = Number.parseInt(String(version).split('.')[0], 10);
+  const clean = String(version ?? '').trim().replace(/^v/i, '');
+  const major = Number.parseInt(clean.split('.')[0], 10);
   return Number.isFinite(major) ? major : 0;
+}
+
+export function parseNodeVersion(version = process.versions.node) {
+  const clean = String(version ?? '').trim().replace(/^v/i, '');
+  const match = /^(\d+)\.(\d+)(?:\.(\d+))?/.exec(clean);
+  if (!match) return null;
+  return {
+    major: Number.parseInt(match[1], 10),
+    minor: Number.parseInt(match[2], 10),
+    patch: match[3] ? Number.parseInt(match[3], 10) : 0,
+  };
+}
+
+export function isSupportedNodeVersion(
+  version = process.versions.node,
+  minMajor = MIN_NODE_MAJOR,
+  minMinor = MIN_NODE_MINOR,
+) {
+  const parsed = parseNodeVersion(version);
+  if (!parsed) return false;
+  if (parsed.major !== minMajor) return parsed.major > minMajor;
+  return parsed.minor >= minMinor;
 }

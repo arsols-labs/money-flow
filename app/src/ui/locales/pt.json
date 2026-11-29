@@ -1047,6 +1047,9 @@
       "providerOrderId": "ID da encomenda",
       "create": "Criar encomenda",
       "heading": "{{provider}} {{orderId}}",
+      "titleWithPlace": "Pedido {{provider}} em {{place}}",
+      "titleFallback": "Pedido {{provider}}",
+      "detailsId": "Pedido #{{id}}",
       "unknownTotal": "Total da encomenda: desconhecido",
       "declaredTotal": "Total da encomenda: {{amount}} ({{source}})",
       "posted": "Lançado: {{amount}}",
@@ -1080,6 +1083,7 @@
       "reason": {
         "epoch_changed": "A ligação é de um livro anterior e não é contada",
         "pfr_missing": "Não há documento fiscal com este PFR",
+        "op_missing": "A operação ligada está em falta no livro",
         "conflict": "Este documento também está ligado a outra encomenda e não é contado"
       },
       "componentType": {
@@ -1441,11 +1445,13 @@
     "DOCUMENT_ALREADY_IN_ORDER": "Esse documento fiscal já está numa encomenda",
     "COMPONENT_DUPLICATE": "Esse componente esperado já está na encomenda",
     "ORDER_NOT_FOUND": "Encomenda não encontrada",
+    "ORDER_STALE": "A encomenda mudou em simultâneo; recarregue e tente novamente com a revisão atual",
     "COMPONENT_NOT_FOUND": "Componente da encomenda não encontrado",
     "ORDER_FIELD_INVALID": "O campo da encomenda {{field}} é inválido",
     "BACKUP_EPOCH_INCONSISTENT": "As ligações da encomenda na cópia não coincidem com a época do livro",
     "ORDER_GROUPINGS_REMOVAL_UNCONFIRMED": "Esta cópia não tem agrupamentos. Confirme a remoção de {{orders}} agrupamentos ({{components}} ligações).",
     "RECEIPT_ALREADY_GROUPED": "Esse recibo já está num grupo",
+    "RECEIPT_IN_GROUP": "Esta operação pertence a um grupo de recibos ou encomenda; atualize ou desligue primeiro o agrupamento",
     "STALE_RECEIPT": "Esse recibo já não é o documento que foi escolhido",
     "IDEMPOTENCY_CONFLICT": "Esta chave de idempotência já foi usada noutro pedido",
     "RECEIPT_GROUP_NOT_FOUND": "Grupo de recibos não encontrado",
@@ -1555,5 +1561,16 @@
       "pdf_layouts": "Esquemas PDF",
       "recurring_policies": "Políticas recorrentes"
     }
+  },
+  "aiActions": {
+    "attachContext": "Anexar",
+    "askAssistant": "Perguntar à IA",
+    "contextSent": "Adicionado",
+    "messageSent": "Enviado",
+    "failed": "Ação indisponível"
+  },
+  "mcp": {
+    "fullscreen": "Ecrã inteiro",
+    "exitFullscreen": "Sair de ecrã inteiro"
   }
 }

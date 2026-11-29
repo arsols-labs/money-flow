@@ -4,18 +4,18 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from './api';
-import { SectionSkeleton, DataSection, useLoadWhenExpanded } from './components';
+import { confirmAction } from './confirmDialog';
+import { SectionSkeleton, DataSection, BoundedList, useLoadWhenExpanded } from './components';
 import { useRefreshNonce } from './RefreshContext';
 import { DATA_BLOCK_DEFS } from './dataLayout';
 import { blockTitle } from './i18nLabels';
-import { fiscalReceiptMatchesQuery, groupFiscalReceipts } from '../shared/fiscal-receipts';
-import { partitionReceiptCards } from '../shared/purchase-orders';
+import { generateUuid } from '../shared/uuid';
+import { groupFiscalReceipts } from '../shared/fiscal-receipts';
+import { layoutReceiptFeed } from '../shared/receipt-feed';
 import {
   areReceiptsSameCalendarDate,
-  buildDatedReceiptFeed,
+  claimedOperationTokensFromKeys,
   receiptCardKey,
-  receiptGroupSearchState,
-  resolveReceiptGroupDate,
   resolveReceiptGroupPlace,
 } from '../shared/receipt-groups';
 import FiscalReceiptCard from './FiscalReceiptCard';
@@ -35,7 +35,7 @@ function withAccount(op, accounts) {
 }
 
 function newIdempotencyKey() {
-  return crypto.randomUUID();
+  return generateUuid();
 }
 
 export function ReceiptGroupToolbar({
@@ -135,9 +135,8 @@ export default function FiscalReceiptsSection({
     setStatus('loading');
     setLoadError(null);
     try {
-      await api.listReceiptGroups();
       const [ops, orderRes, groupRes] = await Promise.all([
-        api.listOperations(),
+        api.listOperations({ has_receipt: true }),
         api.listPurchaseOrders(),
         api.listReceiptGroups(),
       ]);
@@ -160,11 +159,11 @@ export default function FiscalReceiptsSection({
   useEffect(() => {
     if (!operationsRevision || !loadedRef.current) return;
     let cancelled = false;
-    api.listReceiptGroups().then(() => Promise.all([
-      api.listOperations(),
+    Promise.all([
+      api.listOperations({ has_receipt: true }),
       api.listPurchaseOrders(),
       api.listReceiptGroups(),
-    ])).then(([ops, orderRes, groupRes]) => {
+    ]).then(([ops, orderRes, groupRes]) => {
       if (cancelled) return;
       setOperations(ops.operations);
       setOrders(orderRes.orders ?? []);
@@ -176,45 +175,23 @@ export default function FiscalReceiptsSection({
   const cards = useMemo(() => {
     const tagged = operations.map((op) => withAccount(op, accounts));
     const tokenById = new Map(tagged.map((op) => [op.id, op.receipt_identity_token ?? null]));
-    return groupFiscalReceipts(tagged).map((card) => ({
+    const claimedTokens = claimedOperationTokensFromKeys([
+      ...orders.flatMap((order) => (order.components ?? []).map((c) => c.receipt_key).filter(Boolean)),
+      ...groups.flatMap((group) => (group.receipts ?? []).map((r) => r.receipt_key).filter(Boolean)),
+    ]);
+    return groupFiscalReceipts(
+      tagged,
+      claimedTokens.size > 0 ? { claimedOperationTokens: claimedTokens } : undefined,
+    ).map((card) => ({
       ...card,
       membershipKey: receiptCardKey(card, tokenById),
     }));
-  }, [operations, accounts]);
+  }, [operations, accounts, orders, groups]);
 
-  const view = useMemo(() => {
-    const partitioned = partitionReceiptCards(cards, orders);
-    const manual = groups.map((group) => {
-      const nested = cards.filter((card) => group.receipts.some((receipt) => (
-        receipt.resolution === 'resolved' && receipt.receipt_key === card.membershipKey
-      )));
-      const date = group.date || resolveReceiptGroupDate(nested, group.order_date ?? null);
-      const place = resolveReceiptGroupPlace(nested, group.place ?? group.name ?? null);
-      const hydrated = {
-        ...group,
-        date,
-        place,
-        name: place ?? group.name ?? null,
-      };
-      return { group: hydrated, nested, ...receiptGroupSearchState(hydrated, nested, search) };
-    }).filter((item) => item.visible);
-    const hiddenManual = new Set(
-      groups.flatMap((group) => group.receipts
-        .filter((receipt) => receipt.resolution === 'resolved')
-        .map((receipt) => receipt.receipt_key)),
-    );
-    const claimed = new Set([
-      ...groups.flatMap((group) => group.receipts.map((receipt) => receipt.receipt_key)),
-      ...orders.flatMap((order) => order.components.map((component) => (
-        component.pfr_canonical ? `pfr:${component.pfr_canonical}` : null
-      )).filter(Boolean)),
-    ]);
-    const visibleUngrouped = partitioned.ungrouped
-      .filter((group) => !hiddenManual.has(group.membershipKey))
-      .filter((group) => fiscalReceiptMatchesQuery(group, search));
-    const feed = buildDatedReceiptFeed(manual, visibleUngrouped);
-    return { visibleUngrouped, manual, claimed, feed };
-  }, [cards, orders, groups, search]);
+  const view = useMemo(
+    () => layoutReceiptFeed({ cards, orders, groups, search }),
+    [cards, orders, groups, search],
+  );
 
   const selectedHidden = [...selected].filter((key) => (
     !view.visibleUngrouped.some((card) => card.membershipKey === key)
@@ -251,9 +228,8 @@ export default function FiscalReceiptsSection({
     setActionError(null);
     try {
       await api.createReceiptGroup({ ...payload, idempotency_key: idempotencyKey });
-      await api.listReceiptGroups();
       const [ops, orderRes, groupRes] = await Promise.all([
-        api.listOperations(),
+        api.listOperations({ has_receipt: true }),
         api.listPurchaseOrders(),
         api.listReceiptGroups(),
       ]);
@@ -301,6 +277,18 @@ export default function FiscalReceiptsSection({
     }
   };
 
+  const renameOrder = async (orderId, displayName) => {
+    setBusy(true);
+    setActionError(null);
+    try {
+      await api.updatePurchaseOrder(orderId, { display_name: displayName });
+      await load();
+      setUncertain(false);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const retryAction = async (actionKey, fn) => {
     const existing = actionAttempt.current.get(actionKey);
     const idempotencyKey = existing || newIdempotencyKey();
@@ -322,7 +310,7 @@ export default function FiscalReceiptsSection({
     }
   };
 
-  const empty = view.visibleUngrouped.length === 0 && view.manual.length === 0;
+  const empty = view.feed.length === 0;
 
   return (
     <DataSection
@@ -364,60 +352,95 @@ export default function FiscalReceiptsSection({
         </div>
       )}
       {status === 'ready' && !empty && (
-        <div className="receipt-list">
-          {view.feed.map((entry) => {
-            if (entry.kind === 'group') {
-              const item = entry.value;
-              return (
-                <PurchaseOrderCard
-                  key={`manual-${item.group.id}`}
-                  manualGroup={item.group}
-                  nestedCards={item.nested}
-                  forceOpen={item.expand}
-                  busy={busy}
-                  onExcludeReceipt={(receiptKey) => retryAction(`unlink:${item.group.id}:${receiptKey}`, (idempotencyKey) => (
-                    api.unlinkReceiptGroupReceipt(item.group.id, receiptKey, idempotencyKey)
-                  ))}
-                  onDeleteGroup={() => {
-                    if (!window.confirm(t('data.receiptGroups.deleteConfirm'))) return;
-                    retryAction(`delete:${item.group.id}`, (idempotencyKey) => (
-                      api.deleteReceiptGroup(item.group.id, idempotencyKey)
-                    ));
-                  }}
-                  onRename={(name) => renameGroup(item.group.id, name)}
-                />
-              );
-            }
-            const receipt = entry.value;
-            const claimed = receipt.membershipKey && view.claimed.has(receipt.membershipKey);
-            const selection = selecting ? (
-              claimed || !receipt.membershipKey
-                ? {
-                  disabled: true,
-                  reason: claimed
-                    ? t('data.receiptGroups.alreadyGrouped')
-                    : t('data.receiptGroups.identityNotReady'),
+        <BoundedList
+          items={view.feed}
+          previewCount={10}
+          batchSize={10}
+          mode="inline"
+          collapseMode="toLimit"
+          resetKey={search}
+          renderList={(visibleFeed) => (
+            <div className="receipt-list">
+              {visibleFeed.map((entry) => {
+                if (entry.kind === 'order') {
+                  const item = entry.value;
+                  return (
+                    <PurchaseOrderCard
+                      key={entry.id}
+                      order={item.order}
+                      nestedCards={item.cards}
+                      forceOpen={item.expand}
+                      busy={busy}
+                      onUnlink={(componentId) => retryAction(`po-unlink:${item.order.id}:${componentId}`, () => (
+                        api.unlinkPurchaseOrderComponent(item.order.id, componentId)
+                      ))}
+                      onUnlinkReceipt={(receiptKey) => retryAction(`po-unlink-key:${item.order.id}:${receiptKey}`, () => (
+                        api.unlinkPurchaseOrderReceipt(item.order.id, receiptKey)
+                      ))}
+                      onUngroup={() => {
+                        if (!confirmAction(t('data.orders.ungroupConfirm'))) return;
+                        retryAction(`po-ungroup:${item.order.id}`, () => (
+                          api.deletePurchaseOrder(item.order.id)
+                        ));
+                      }}
+                      onRename={(name) => renameOrder(item.order.id, name)}
+                    />
+                  );
                 }
-                : {
-                  key: receipt.membershipKey,
-                  checked: selected.has(receipt.membershipKey),
-                  onChange: (checked) => {
-                    if (uncertain) return;
-                    if (actionError) setActionError(null);
-                    setSelected((current) => {
-                      const next = new Set(current);
-                      if (checked) next.add(receipt.membershipKey);
-                      else next.delete(receipt.membershipKey);
-                      return next;
-                    });
-                  },
+                if (entry.kind === 'group') {
+                  const item = entry.value;
+                  return (
+                    <PurchaseOrderCard
+                      key={entry.id}
+                      manualGroup={item.group}
+                      nestedCards={item.nested}
+                      forceOpen={item.expand}
+                      busy={busy}
+                      onExcludeReceipt={(receiptKey) => retryAction(`unlink:${item.group.id}:${receiptKey}`, (idempotencyKey) => (
+                        api.unlinkReceiptGroupReceipt(item.group.id, receiptKey, idempotencyKey)
+                      ))}
+                      onDeleteGroup={() => {
+                        if (!confirmAction(t('data.receiptGroups.deleteConfirm'))) return;
+                        retryAction(`delete:${item.group.id}`, (idempotencyKey) => (
+                          api.deleteReceiptGroup(item.group.id, idempotencyKey)
+                        ));
+                      }}
+                      onRename={(name) => renameGroup(item.group.id, name)}
+                    />
+                  );
                 }
-            ) : null;
-            return (
-              <FiscalReceiptCard key={receipt.id} receipt={receipt} selection={selection} />
-            );
-          })}
-        </div>
+                const receipt = entry.value;
+                const claimed = receipt.membershipKey && view.claimed.has(receipt.membershipKey);
+                const selection = selecting ? (
+                  claimed || !receipt.membershipKey
+                    ? {
+                      disabled: true,
+                      reason: claimed
+                        ? t('data.receiptGroups.alreadyGrouped')
+                        : t('data.receiptGroups.identityNotReady'),
+                    }
+                    : {
+                      key: receipt.membershipKey,
+                      checked: selected.has(receipt.membershipKey),
+                      onChange: (checked) => {
+                        if (uncertain) return;
+                        if (actionError) setActionError(null);
+                        setSelected((current) => {
+                          const next = new Set(current);
+                          if (checked) next.add(receipt.membershipKey);
+                          else next.delete(receipt.membershipKey);
+                          return next;
+                        });
+                      },
+                    }
+                ) : null;
+                return (
+                  <FiscalReceiptCard key={receipt.id} receipt={receipt} selection={selection} />
+                );
+              })}
+            </div>
+          )}
+        />
       )}
     </DataSection>
   );

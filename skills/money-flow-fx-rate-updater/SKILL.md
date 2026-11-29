@@ -59,11 +59,12 @@ accounts alone.
 - To enable or disable built-in daily updates (ExchangeRate-API, no API key;
   configurable schedule via `cron_schedule_set`, defaults to `02:00 UTC`), call
   `setting_set` with `key: "fx_auto_update"`, `value: "1"` (on) or `"0"` (off),
-  and a fresh UUID `idempotency_key`. Confirm via MRTR (`requestState`) unless an
-  explicitly authorized unattended run passes `auto_confirm: true`.
+  and a fresh UUID `idempotency_key`. Authenticated clients execute routine
+  writes in one call by default (pass `auto_confirm: false` to request an MRTR
+  confirmation preview first).
 - To refresh immediately using the built-in provider, call `fx_rates_refresh`
-  with a fresh UUID `idempotency_key` and complete the two-step `requestState`
-  confirmation (or `auto_confirm: true` inside an explicitly authorized run).
+  with a fresh UUID `idempotency_key` (authenticated clients execute in one call
+  by default; pass `auto_confirm: false` for a two-step `requestState` preview).
   Inspect `updated` and `skipped` in the response before reading back
   `fx_rates_list`.
 
