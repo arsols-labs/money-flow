@@ -4,6 +4,8 @@ import { isAllowedHost, isAllowedOrigin, resolveOrigin, resolveRpID } from '../s
 import type { Env } from '../src/worker/types';
 
 describe('Domains & Environment Configuration (De-personalization)', () => {
+  const staging = 'staging-money-flow.workers.dev';
+  const branch = 'feature-837-money-flow.workers.dev';
   const dummyEnv: Env = {
     KV: {} as any,
     OAUTH_KV: {} as any,
@@ -20,21 +22,11 @@ describe('Domains & Environment Configuration (De-personalization)', () => {
       expect(isAllowedHost('app.example.com', 'any-edge.com', 'app.example.com')).toBe(true);
     });
 
-    it('allows the canonical Cloudflare staging and dev preview domains', () => {
-      expect(
-        isAllowedHost(
-          'staging-money-flow.workers.dev',
-          'staging-money-flow.workers.dev',
-          'app.example.com',
-        ),
-      ).toBe(true);
-      expect(
-        isAllowedHost(
-          'dev-money-flow.workers.dev',
-          'dev-money-flow.workers.dev',
-          'app.example.com',
-        ),
-      ).toBe(true);
+    it('only adds exact hostnames configured on the current worker', () => {
+      expect(isAllowedHost(staging, branch)).toBe(false);
+      expect(isAllowedHost(staging, branch, undefined, [staging])).toBe(true);
+      expect(isAllowedHost(`other-${staging}`, branch, undefined, [staging])).toBe(false);
+      expect(isAllowedHost(branch, branch)).toBe(true);
     });
 
     it('allows localhost and 127.0.0.1 for local development', () => {
@@ -50,37 +42,12 @@ describe('Domains & Environment Configuration (De-personalization)', () => {
       );
     });
 
-    it('does not treat all of *.workers.dev as trusted', () => {
-      expect(
-        isAllowedHost('evil.workers.dev', 'app.example.com', 'app.example.com'),
-      ).toBe(false);
-      expect(
-        isAllowedHost(
-          'preview-money-flow.workers.dev',
-          'app.example.com',
-          'app.example.com',
-        ),
-      ).toBe(false);
-      // Public cut: empty preview allowlist. A workers.dev host is trusted
-      // only when it is the request edge host (asserted below).
-      expect(
-        isAllowedHost(
-          'staging-money-flow.workers.dev',
-          'app.example.com',
-          'app.example.com',
-        ),
-      ).toBe(false);
-      expect(
-        isAllowedHost(
-          'preview-money-flow.workers.dev',
-          'preview-money-flow.workers.dev',
-          'app.example.com',
-        ),
-      ).toBe(true);
+    it.each(['evil.workers.dev', branch, staging])('excludes %s from production', (host) => {
+      expect(isAllowedHost(host, dummyEnv.APP_DOMAIN!, dummyEnv.APP_DOMAIN)).toBe(false);
     });
   });
 
-  describe('resolveRpID & resolveOrigin for 4 environments', () => {
+  describe('resolveRpID & resolveOrigin', () => {
     it('1. Production: correctly determines the production domain', () => {
       const c = {
         req: {
@@ -113,24 +80,30 @@ describe('Domains & Environment Configuration (De-personalization)', () => {
       expect(resolveOrigin(c)).toBe('https://staging-money-flow.workers.dev');
     });
 
-    it('3. Dev: correctly determines the dev preview origin and RP ID', () => {
-      const c = {
-        req: {
-          url: 'https://dev-money-flow.workers.dev/api/auth/login/options',
-          header: (name: string) =>
-            name === 'origin'
-              ? 'https://dev-money-flow.workers.dev'
-              : name === 'host'
-                ? 'dev-money-flow.workers.dev'
-                : undefined,
-        },
-        env: {
-          ...dummyEnv,
-          APP_DOMAIN: 'dev-money-flow.workers.dev',
-        },
-      };
-      expect(resolveRpID(c)).toBe('dev-money-flow.workers.dev');
-      expect(resolveOrigin(c)).toBe('https://dev-money-flow.workers.dev');
+    it.each([dummyEnv, { ...dummyEnv, APP_DOMAIN: 'demo.money-flow.arsols.com', DEMO_MODE: '1' }])(
+      'ignores preview Origin and forwarded host on $APP_DOMAIN',
+      async (env) => {
+        const url = `https://${env.APP_DOMAIN}/api/auth/me`;
+        const headers = new Headers({ Origin: `https://${staging}`, 'X-Forwarded-Host': branch });
+        const c = { req: { url, headers }, env };
+        expect(isAllowedOrigin(headers.get('Origin')!, c)).toBe(false);
+        expect(resolveOrigin(c)).toBe(`https://${env.APP_DOMAIN}`);
+        expect(resolveRpID(c)).toBe(env.APP_DOMAIN);
+        const res = await app.request(url, { method: 'OPTIONS', headers }, env);
+        expect(res.headers.get('Access-Control-Allow-Origin')).toBeNull();
+      },
+    );
+
+    it('allows staging on a branch preview while preserving the branch origin by default', () => {
+      const env = { ...dummyEnv, APP_DOMAIN: undefined, DEMO_MODE: '1', EXTRA_ALLOWED_HOSTS: [staging] };
+      const headers = new Headers();
+      const c = { req: { url: `https://${branch}/api/auth/me`, headers }, env };
+      expect(resolveOrigin(c)).toBe(`https://${branch}`);
+      expect(resolveRpID(c)).toBe(branch);
+      expect(isAllowedOrigin(`https://${staging}`, c)).toBe(true);
+      headers.set('Origin', `https://${staging}`);
+      expect(resolveOrigin(c)).toBe(`https://${staging}`);
+      expect(resolveRpID(c)).toBe(staging);
     });
 
     it('4. Localhost: allows a port and extracts a clean RP ID without the port', () => {

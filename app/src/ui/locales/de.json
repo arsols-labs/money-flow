@@ -323,6 +323,13 @@
     "payments": {
       "title": "Zahlungen",
       "empty": "Nichts geplant",
+      "emptyActive": "Keine aktiven geplanten Zahlungen",
+      "pausedSection": "Pausiert ({{count}})",
+      "pause": "Pausieren",
+      "resume": "Fortsetzen",
+      "pauseAria": "„{{title}}“ pausieren",
+      "resumeAria": "„{{title}}“ fortsetzen",
+      "toggleError": "Zahlungsstatus konnte nicht aktualisiert werden",
       "zeroAmount": "Nullbetrag",
       "income": "Einnahme",
       "expense": "Ausgabe",
@@ -519,7 +526,7 @@
       },
       "planned": {
         "title": "Geplant",
-        "description": "Einmalige künftige Buchungen mit bekanntem Datum und erledigtem Archiv"
+        "description": "Einmalige künftige Buchungen mit bekanntem Datum, Pause und erledigtem Archiv"
       },
       "recurring": {
         "title": "Wiederkehrend",
@@ -954,7 +961,12 @@
       "emptyPending": "Keine offenen geplanten Einträge",
       "empty": "Noch keine geplanten Einträge",
       "add": "Geplanten Eintrag anlegen",
+      "pausedSection": "Pausiert ({{count}})",
       "completedSection": "Erledigt ({{count}})",
+      "pause": "Pausieren",
+      "resume": "Fortsetzen",
+      "pauseAria": "„{{title}}“ pausieren",
+      "resumeAria": "„{{title}}“ fortsetzen",
       "titleRequired": "Titel eingeben",
       "dateRequired": "Datum eingeben",
       "accountRequired": "Konto wählen",
@@ -1294,6 +1306,9 @@
     "PLANNED_ITEM_ALREADY_FULFILLED": "Der geplante Eintrag ist bereits durch einen anderen finanziellen Fakt erfüllt",
     "PLANNED_ITEM_ALREADY_DONE_UNLINKED": "Der geplante Eintrag ist bereits erledigt, ohne verfügbare Verknüpfung",
     "PLANNED_ITEM_LINKED_FACT": "Der geplante Eintrag ist mit einem unabhängigen finanziellen Fakt verknüpft; vor dem Ändern wieder öffnen: {{fields}}",
+    "PLANNED_ITEM_DONE_CANNOT_PAUSE": "Ein erledigter geplanter Eintrag kann nicht pausiert werden",
+    "PLANNED_ITEM_INACTIVE_DONE": "Ein pausierter geplanter Eintrag kann nicht als erledigt markiert werden, ohne ihn vorher fortzusetzen",
+    "PLANNED_ITEM_INACTIVE_FULFILL": "Ein pausierter geplanter Eintrag kann nicht erfüllt werden",
     "PLANNED_CURRENCY_MISMATCH": "Ein geplanter Eintrag kann nur erledigt werden, wenn seine Währung zur Kontowährung ({{accountCurrency}}) passt; aktuell {{plannedCurrency}}",
     "TRANSFER_CANNOT_FULFILL_PLANNED": "Eine Umbuchung kann einen geplanten Eintrag nicht erfüllen",
     "OPERATION_NOT_FOUND": "Buchung nicht gefunden",

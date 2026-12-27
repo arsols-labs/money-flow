@@ -5,14 +5,16 @@
 import { fiscalReceiptMatchesQuery, type FiscalReceiptGroup } from './fiscal-receipts';
 import { orderSearchState, partitionReceiptCards, type ProjectedOrder } from './purchase-orders';
 import {
+  assignManualGroupMembers,
   compareReceiptFeedItems,
+  partitionReceiptsByMemberOwner,
   receiptCalendarDate,
   receiptGroupSearchState,
   resolveReceiptGroupDate,
   resolveReceiptGroupPlace,
   type DatedReceiptCard,
-  type DatedReceiptLine,
   type ReceiptGroup,
+  type ReceiptMemberAssignment,
 } from './receipt-groups';
 
 export interface ReceiptFeedCard extends FiscalReceiptGroup {
@@ -187,31 +189,10 @@ export type DatedAnalyticsFeedEntry<TReceipt> =
   | { kind: 'group'; date: string; id: string; value: NestedAnalyticsGroup<TReceipt> }
   | { kind: 'receipt'; date: string; id: string; value: TReceipt };
 
-function splitAnalyticsReceipt<T extends DatedReceiptCard>(
-  receipt: T,
-  lines: readonly DatedReceiptLine[],
-  id: string,
-): T {
-  let minor = 0;
-  let base = 0;
-  for (const line of lines) {
-    minor += Math.abs(line.amount_minor);
-    if (typeof line.converted_minor === 'number') base += line.converted_minor;
-  }
-  return {
-    ...receipt,
-    id,
-    lines,
-    receipt_total_minor: minor,
-    receipt_total_base_minor: base,
-    positions_count: lines.length,
-  };
-}
-
 /**
  * Places BOTH provider purchase orders AND manual receipt groups into the Analytics
- * date-sorted receipt feed. A line belonging to a provider order or manual group is
- * shown only inside that group; partially grouped receipts split cleanly for display.
+ * date-sorted receipt feed. Each member receipt stays a separate nested card even when
+ * lines shared an Analytics visit card; partially grouped receipts split cleanly for display.
  * Orders and groups with no matching visible operations in the current analytics filter
  * are omitted. Sorting matches Data -> Receipts without changing analytics totals.
  */
@@ -220,58 +201,25 @@ export function nestReceiptGroupsAndOrdersInReceiptList<T extends DatedReceiptCa
   groups: readonly ReceiptGroup[],
   orders: readonly ProjectedOrder[] = [],
 ): Array<DatedAnalyticsFeedEntry<T>> {
-  const owner = new Map<number, { kind: 'order' | 'group'; id: number; key: string }>();
+  const owner = new Map<number, ReceiptMemberAssignment>();
   for (const order of [...orders].sort((a, b) => a.id - b.id)) {
-    for (const component of order.components) {
+    const ownerKey = `order-${order.id}`;
+    for (let memberOrder = 0; memberOrder < order.components.length; memberOrder += 1) {
+      const component = order.components[memberOrder]!;
       if (!component.resolved || component.conflict) continue;
+      const memberKey = component.receipt_key
+        ?? (component.pfr_canonical ? `pfr:${component.pfr_canonical}` : `component:${component.id ?? memberOrder}`);
+      const fiscalReceiptId = component.pfr_canonical ?? null;
       for (const opId of component.operation_ids) {
         if (!owner.has(opId)) {
-          owner.set(opId, { kind: 'order', id: order.id, key: `order-${order.id}` });
+          owner.set(opId, { ownerKey, memberKey, fiscalReceiptId, memberOrder });
         }
       }
     }
   }
-  for (const group of [...groups].sort((a, b) => a.id - b.id)) {
-    for (const member of group.receipts) {
-      if (member.resolution !== 'resolved') continue;
-      for (const opId of member.operation_ids) {
-        if (!owner.has(opId)) {
-          owner.set(opId, { kind: 'group', id: group.id, key: `group-${group.id}` });
-        }
-      }
-    }
-  }
+  assignManualGroupMembers(owner, groups);
 
-  const nestedByOwner = new Map<string, T[]>();
-  const loose: T[] = [];
-  for (const receipt of receipts) {
-    if (receipt.lines.length === 0) {
-      loose.push(receipt);
-      continue;
-    }
-    const buckets = new Map<string, DatedReceiptLine[]>();
-    const free: DatedReceiptLine[] = [];
-    for (const line of receipt.lines) {
-      const assigned = owner.get(line.id);
-      if (!assigned) free.push(line);
-      else {
-        const list = buckets.get(assigned.key) ?? [];
-        list.push(line);
-        buckets.set(assigned.key, list);
-      }
-    }
-    const pieces = buckets.size + (free.length > 0 ? 1 : 0);
-    if (free.length > 0) {
-      loose.push(pieces > 1 ? splitAnalyticsReceipt(receipt, free, `${receipt.id}::loose`) : receipt);
-    }
-    for (const [ownerKey, lines] of buckets) {
-      const whole = pieces === 1 && lines.length === receipt.lines.length;
-      const piece = whole ? receipt : splitAnalyticsReceipt(receipt, lines, `${receipt.id}::${ownerKey}`);
-      const list = nestedByOwner.get(ownerKey) ?? [];
-      list.push(piece);
-      nestedByOwner.set(ownerKey, list);
-    }
-  }
+  const { nestedByOwner, loose } = partitionReceiptsByMemberOwner(receipts, owner);
 
   const items: Array<{
     sortKind: 'group' | 'receipt';

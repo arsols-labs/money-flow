@@ -506,7 +506,7 @@ describe('MCP Server', () => {
         'Lists configured foreign-exchange rates relative to the workspace anchor currency.'
       );
       expect(byName.get('planned_items_list')?.description).toBe(
-        'Lists one-off planned income or expense expectations and their completion and fulfillment links.'
+        'Lists one-off planned income or expense expectations with their active/paused state, completion, and fulfillment links.'
       );
       expect(byName.get('recurring_items_list')?.description).toBe(
         'Lists recurring income or expense schedules with frequency, next due date, end date, and active state.'
@@ -1459,6 +1459,169 @@ describe('MCP Server', () => {
       expect((await env.DB.prepare('SELECT COUNT(*) AS count FROM planned_items WHERE id = ?').bind(deletable!.id).first<{ count: number }>())?.count).toBe(0);
     });
 
+    it('planned_item_add and planned_item_update support pausing/resuming and validate done/active invariants before MRTR', async () => {
+      await env.DB.prepare(
+        "INSERT INTO settings (key, value) VALUES ('base_currency', 'EUR') ON CONFLICT(key) DO UPDATE SET value = 'EUR'",
+      ).run();
+      await env.DB.prepare(
+        "INSERT INTO fx_rates (code, rate_e9, updated_at) VALUES ('EUR', 1000000000, '2026-10-01T00:00:00Z')",
+      ).run();
+
+      const today = new Date().toISOString().slice(0, 10);
+      const futureDate = new Date(Date.now() + 3 * 86400_000).toISOString().slice(0, 10);
+
+      // Unknown field on planned_item_add rejected before MRTR
+      const unknownAdd = await callWrite('planned_item_add', {
+        date: futureDate,
+        title: 'Unknown field plan',
+        amount_minor: -2500,
+        account_id: accountId,
+        unexpected_field: 'nope',
+        idempotency_key: 'idem-planned-add-unknown',
+      }, 7610);
+      expect(unknownAdd.result.isError).toBe(true);
+      expect(unknownAdd.result.structuredContent.requestState).toBeUndefined();
+
+      // Invalid active type & done=true + active=false rejected before MRTR
+      const nonBoolAdd = await callWrite('planned_item_add', {
+        date: futureDate,
+        title: 'Bad active type',
+        amount_minor: -2500,
+        account_id: accountId,
+        active: 'no',
+        idempotency_key: 'idem-planned-add-bad-active',
+      }, 7611);
+      expect(nonBoolAdd.result.isError).toBe(true);
+      expect(nonBoolAdd.result.structuredContent.requestState).toBeUndefined();
+
+      const donePausedAdd = await callWrite('planned_item_add', {
+        date: futureDate,
+        title: 'Done and paused',
+        amount_minor: -2500,
+        account_id: accountId,
+        done: true,
+        active: false,
+        idempotency_key: 'idem-planned-add-done-paused',
+      }, 7612);
+      expect(donePausedAdd.result.isError).toBe(true);
+      expect(donePausedAdd.result.structuredContent.requestState).toBeUndefined();
+
+      // Create paused planned item via MRTR and verify description mentions (paused)
+      const pendingAdd = await callWrite('planned_item_add', {
+        date: futureDate,
+        title: 'Optional desk',
+        amount_minor: -4000,
+        account_id: accountId,
+        active: false,
+        auto_confirm: false,
+        idempotency_key: 'idem-planned-add-paused',
+      }, 7613);
+      expect(pendingAdd.result.structuredContent.resultType).toBe('input_required');
+      expect(pendingAdd.result.structuredContent.description).toContain('(paused)');
+
+      const createdPaused = await callWrite('planned_item_add', {
+        date: futureDate,
+        title: 'Optional desk',
+        amount_minor: -4000,
+        account_id: accountId,
+        active: false,
+        idempotency_key: 'idem-planned-add-paused',
+        requestState: pendingAdd.result.structuredContent.requestState,
+      }, 7614);
+      expect(createdPaused.result.isError, JSON.stringify(createdPaused.result)).toBeUndefined();
+      const pausedId = createdPaused.result.structuredContent.planned_item.id as number;
+      expect(createdPaused.result.structuredContent.planned_item.active).toBe(false);
+      expect((await env.DB.prepare('SELECT active FROM planned_items WHERE id = ?').bind(pausedId).first<{ active: number }>())?.active).toBe(0);
+
+      // forecast_get excludes paused item from upcoming/cash_flow and exposes it in paused_upcoming
+      const forecastReq = new Request('http://localhost/mcp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 7615, method: 'tools/call', params: { name: 'forecast_get', arguments: { days: 14 } } }),
+      });
+      const forecastBody: any = await (await mcpApp.fetch(forecastReq, typedEnv, { props: { scopes: ['read'], clientId } } as any)).json();
+      expect(forecastBody.result.isError).toBeUndefined();
+      expect(forecastBody.result.structuredContent.upcoming).toEqual([]);
+      expect(forecastBody.result.structuredContent.paused_upcoming).toEqual([
+        expect.objectContaining({ source_id: pausedId, kind: 'planned', title: 'Optional desk', amount_minor: -4000 }),
+      ]);
+
+      // Reject marking paused planned item done (without active: true) and fulfilling paused item BEFORE MRTR
+      const pausedDoneRejected = await callWrite('planned_item_update', {
+        planned_item_id: pausedId,
+        done: true,
+        idempotency_key: 'idem-planned-paused-done',
+      }, 7616);
+      expect(pausedDoneRejected.result.isError).toBe(true);
+      expect(pausedDoneRejected.result.structuredContent.requestState).toBeUndefined();
+
+      const opForFulfill = await env.DB.prepare(
+        `INSERT INTO operations (date, account_id, kind, item, category, amount_minor, source)
+         VALUES (?, ?, 'expense', 'Optional desk', NULL, -4000, 'agent') RETURNING id`,
+      ).bind(futureDate, accountId).first<{ id: number }>();
+      const pausedFulfillRejected = await callWrite('planned_item_fulfill_existing', {
+        planned_item_id: pausedId,
+        operation_id: opForFulfill!.id,
+        idempotency_key: 'idem-planned-paused-fulfill',
+      }, 7617);
+      expect(pausedFulfillRejected.result.isError).toBe(true);
+      expect(pausedFulfillRejected.result.structuredContent.requestState).toBeUndefined();
+
+      // Combined { done: true, active: false } rejected before MRTR
+      const combinedInvalid = await callWrite('planned_item_update', {
+        planned_item_id: pausedId,
+        done: true,
+        active: false,
+        idempotency_key: 'idem-planned-combined-invalid',
+      }, 7618);
+      expect(combinedInvalid.result.isError).toBe(true);
+      expect(combinedInvalid.result.structuredContent.requestState).toBeUndefined();
+
+      // Resume paused planned item -> active becomes true and moves to upcoming
+      const resumed = await confirm('planned_item_update', {
+        planned_item_id: pausedId,
+        active: true,
+      }, 'idem-planned-resume', 7619);
+      expect(resumed.result.structuredContent.planned_item.active).toBe(true);
+
+      // Pause again -> active becomes false
+      const pausedAgain = await confirm('planned_item_update', {
+        planned_item_id: pausedId,
+        active: false,
+      }, 'idem-planned-pause-again', 7621);
+      expect(pausedAgain.result.structuredContent.planned_item.active).toBe(false);
+
+      // Atomic resume + mark done ({ active: true, done: true }) succeeds and materializes operation
+      const resumedAndDone = await confirm('planned_item_update', {
+        planned_item_id: pausedId,
+        active: true,
+        done: true,
+      }, 'idem-planned-resume-done', 7623);
+      expect(resumedAndDone.result.structuredContent.planned_item.active).toBe(true);
+      expect(resumedAndDone.result.structuredContent.planned_item.done).toBe(true);
+      expect(resumedAndDone.result.structuredContent.operation.planned_item_id).toBe(pausedId);
+
+      // Reject pausing an already-done planned item before MRTR
+      const pauseDoneRejected = await callWrite('planned_item_update', {
+        planned_item_id: pausedId,
+        active: false,
+        idempotency_key: 'idem-planned-pause-done',
+      }, 7625);
+      expect(pauseDoneRejected.result.isError).toBe(true);
+      expect(pauseDoneRejected.result.structuredContent.requestState).toBeUndefined();
+
+      // Atomic un-complete + pause ({ done: false, active: false }) reverses operation and pauses item
+      const reopenedPaused = await confirm('planned_item_update', {
+        planned_item_id: pausedId,
+        done: false,
+        active: false,
+      }, 'idem-planned-reopen-pause', 7626);
+      expect(reopenedPaused.result.structuredContent.planned_item.done).toBe(false);
+      expect(reopenedPaused.result.structuredContent.planned_item.active).toBe(false);
+      expect((await env.DB.prepare('SELECT COUNT(*) AS count FROM operations WHERE planned_item_id = ?').bind(pausedId).first<{ count: number }>())?.count).toBe(0);
+      expect(today.length).toBe(10);
+    });
+
     it('rejects recurring close and planned done when the confirmed financial snapshot changed', async () => {
       const recurring = await env.DB.prepare(
         `INSERT INTO recurring_items (title, amount_minor, currency, account_id, category, frequency, interval_count, day_of_month, month_of_year, next_due_date, end_date, active)
@@ -1544,6 +1707,53 @@ describe('MCP Server', () => {
       expect(rejected.result.isError).toBe(true);
       expect(rejected.result.content[0].text).toMatch(/changed/i);
       expect((await env.DB.prepare('SELECT title FROM planned_items WHERE id = ?').bind(planned!.id).first<{ title: string }>())?.title).toBe('Concurrent title');
+
+      // Snapshot drift when active changes between confirmation and execution
+      const activeDriftPlan = await env.DB.prepare(
+        `INSERT INTO planned_items (date, title, amount_minor, currency, account_id, category, done)
+         VALUES ('2026-09-11', 'Active drift plan', -3000, 'EUR', ?, 'Software', 0) RETURNING id`,
+      ).bind(accountId).first<{ id: number }>();
+      const driftKey = 'idem-ale-7-planned-active-drift';
+      const driftPending = await callWrite('planned_item_update', {
+        planned_item_id: activeDriftPlan!.id, done: true, auto_confirm: false, idempotency_key: driftKey,
+      }, 76521);
+      await env.DB.prepare('UPDATE planned_items SET active = 0 WHERE id = ?').bind(activeDriftPlan!.id).run();
+      const driftRejected = await callWrite('planned_item_update', {
+        planned_item_id: activeDriftPlan!.id,
+        done: true,
+        idempotency_key: driftKey,
+        requestState: driftPending.result.structuredContent.requestState,
+      }, 76522);
+      expect(driftRejected.result.isError).toBe(true);
+      expect(driftRejected.result.content[0].text).toMatch(/changed/i);
+      expect((await env.DB.prepare('SELECT done, active FROM planned_items WHERE id = ?').bind(activeDriftPlan!.id).first<{ done: number; active: number }>())).toEqual({ done: 0, active: 0 });
+
+      // Snapshot drift when active changes between planned_item_fulfill_existing confirmation and execution
+      const fulfillDriftPlan = await env.DB.prepare(
+        `INSERT INTO planned_items (date, title, amount_minor, currency, account_id, category, done)
+         VALUES ('2026-09-11', 'Fulfill drift plan', -3000, 'EUR', ?, 'Software', 0) RETURNING id`,
+      ).bind(accountId).first<{ id: number }>();
+      const fulfillDriftOp = await env.DB.prepare(
+        `INSERT INTO operations (date, account_id, kind, item, category, amount_minor, source)
+         VALUES ('2026-09-11', ?, 'expense', 'Fulfill drift plan', 'Software', -3000, 'agent') RETURNING id`,
+      ).bind(accountId).first<{ id: number }>();
+      const fulfillDriftKey = 'idem-ale-7-planned-fulfill-active-drift';
+      const fulfillPending = await callWrite('planned_item_fulfill_existing', {
+        planned_item_id: fulfillDriftPlan!.id,
+        operation_id: fulfillDriftOp!.id,
+        auto_confirm: false,
+        idempotency_key: fulfillDriftKey,
+      }, 76523);
+      await env.DB.prepare('UPDATE planned_items SET active = 0 WHERE id = ?').bind(fulfillDriftPlan!.id).run();
+      const fulfillRejected = await callWrite('planned_item_fulfill_existing', {
+        planned_item_id: fulfillDriftPlan!.id,
+        operation_id: fulfillDriftOp!.id,
+        idempotency_key: fulfillDriftKey,
+        requestState: fulfillPending.result.structuredContent.requestState,
+      }, 76524);
+      expect(fulfillRejected.result.isError).toBe(true);
+      expect(fulfillRejected.result.content[0].text).toMatch(/changed/i);
+      expect((await env.DB.prepare('SELECT COUNT(*) AS count FROM operation_fulfillment_links WHERE planned_item_id = ?').bind(fulfillDriftPlan!.id).first<{ count: number }>())?.count).toBe(0);
     });
 
     it('rejects recurring update when the confirmed row changed before execution', async () => {
@@ -4307,6 +4517,7 @@ describe('MCP Server', () => {
       const byName = new Map<string, any>(body.result.tools.map((t: any) => [t.name, t]));
       expect(byName.get('operation_add').inputSchema.additionalProperties).toBe(false);
       expect(byName.get('transfer_add').inputSchema.additionalProperties).toBe(false);
+      expect(byName.get('planned_item_add').inputSchema.additionalProperties).toBe(false);
       for (const tool of body.result.tools) {
         expect(tool.description, tool.name).not.toMatch(/do not report|do not tell|write not performed/i);
         const autoConfirmDesc = tool.inputSchema?.properties?.auto_confirm?.description;

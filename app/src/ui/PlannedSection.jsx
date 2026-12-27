@@ -5,7 +5,7 @@
 // is chained through serialize.
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Plus, Trash2, ChevronDown, ChevronRight } from 'lucide-react';
+import { Pause, Play, Plus, Trash2, ChevronDown, ChevronRight } from 'lucide-react';
 import { api } from './api';
 import { confirmAction } from './confirmDialog';
 import { SectionSkeleton, DataSection, BoundedList, useLoadWhenExpanded } from './components';
@@ -178,11 +178,12 @@ export function PlannedItemForm({ initial = null, accounts, onSubmit, onCancel, 
   );
 }
 
-function PlannedRow({ item, accounts, expanded, onToggle, onToggleDone, onUpdate, onDelete }) {
+function PlannedRow({ item, accounts, className = '', expanded, onToggle, onToggleDone, onPauseToggle, onUpdate, onDelete }) {
   const { t } = useTranslation();
   const account = findAccount(accounts, item.account_id);
   const meta = [account?.name, item.category].filter(Boolean).join(' · ');
   const isExpense = item.amount_minor < 0;
+  const isPaused = !item.done && item.active === false;
 
   const onRowKeyDown = (e) => {
     // Only when focus is on the row itself — otherwise Enter/Space on a nested
@@ -193,7 +194,7 @@ function PlannedRow({ item, accounts, expanded, onToggle, onToggleDone, onUpdate
   };
 
   return (
-    <li className="data-row">
+    <li className={`data-row${className ? ` ${className}` : ''}`}>
       <div
         className="data-row-top"
         onClick={onToggle}
@@ -204,14 +205,16 @@ function PlannedRow({ item, accounts, expanded, onToggle, onToggleDone, onUpdate
       >
         <div className="data-row-main">
           <div className="data-row-title">
-            <input
-              type="checkbox"
-              className="data-row-check"
-              checked={Boolean(item.done)}
-              onChange={onToggleDone}
-              onClick={(e) => e.stopPropagation()}
-              aria-label={item.done ? t('data.planned.uncheckAria', { title: item.title }) : t('data.planned.checkAria', { title: item.title })}
-            />
+            {!isPaused && (
+              <input
+                type="checkbox"
+                className="data-row-check"
+                checked={Boolean(item.done)}
+                onChange={onToggleDone}
+                onClick={(e) => e.stopPropagation()}
+                aria-label={item.done ? t('data.planned.uncheckAria', { title: item.title }) : t('data.planned.checkAria', { title: item.title })}
+              />
+            )}
             {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
             <span className="data-row-date">{formatDayMonth(item.date)}</span>
             <span>{item.title}</span>
@@ -224,6 +227,18 @@ function PlannedRow({ item, accounts, expanded, onToggle, onToggleDone, onUpdate
             {formatMinor(item.amount_minor, item.currency)}
           </span>
           <div className="data-row-quick">
+            {!item.done && (
+              <button
+                type="button"
+                className="icon-btn icon-btn--toggle"
+                data-planned-toggle={item.id}
+                onClick={(e) => { e.stopPropagation(); onPauseToggle(); }}
+                aria-label={isPaused ? t('data.planned.resumeAria', { title: item.title }) : t('data.planned.pauseAria', { title: item.title })}
+                title={isPaused ? t('data.planned.resume') : t('data.planned.pause')}
+              >
+                {isPaused ? <Play size={14} /> : <Pause size={14} />}
+              </button>
+            )}
             <button
               type="button"
               className="icon-btn icon-btn--danger"
@@ -241,6 +256,13 @@ function PlannedRow({ item, accounts, expanded, onToggle, onToggleDone, onUpdate
         <div className="data-row-expand" onClick={(e) => e.stopPropagation()}>
           <PlannedItemForm initial={item} accounts={accounts} submitLabel={t('common.save')} onSubmit={onUpdate} onCancel={onToggle} />
           <div className="data-row-actions">
+            {!item.done && (
+              <button type="button" className="btn-secondary" onClick={onPauseToggle}>
+                {isPaused
+                  ? <><Play size={14} /> {t('data.planned.resume')}</>
+                  : <><Pause size={14} /> {t('data.planned.pause')}</>}
+              </button>
+            )}
             <button type="button" className="btn-danger" onClick={onDelete}>
               <Trash2 size={14} /> {t('common.delete')}
             </button>
@@ -251,9 +273,37 @@ function PlannedRow({ item, accounts, expanded, onToggle, onToggleDone, onUpdate
   );
 }
 
+/**
+ * @param {{
+ *   accounts: any[],
+ *   refreshAccounts?: () => Promise<any>,
+ *   refreshRatesQuiet?: () => any,
+ *   onFactChanged?: (() => void) | undefined,
+ *   operationsRevision?: number,
+ *   expanded: boolean,
+ *   onToggle: () => void,
+ *   search?: string,
+ *   filter?: Record<string, any>,
+ *   pausedOpen?: boolean | undefined,
+ *   onTogglePausedOpen?: (() => void) | undefined,
+ *   doneOpen?: boolean | undefined,
+ *   onToggleDoneOpen?: (() => void) | undefined,
+ * }} props
+ */
 export default function PlannedSection({
-  accounts, refreshAccounts, refreshRatesQuiet, onFactChanged, operationsRevision = 0, expanded, onToggle, search = '', filter = {},
-  doneOpen: propDoneOpen, onToggleDoneOpen,
+  accounts,
+  refreshAccounts = () => Promise.resolve(),
+  refreshRatesQuiet = () => {},
+  onFactChanged = undefined,
+  operationsRevision = 0,
+  expanded,
+  onToggle,
+  search = '',
+  filter = {},
+  pausedOpen: propPausedOpen = undefined,
+  onTogglePausedOpen = undefined,
+  doneOpen: propDoneOpen = undefined,
+  onToggleDoneOpen = undefined,
 }) {
   const { t } = useTranslation();
   const refreshNonce = useRefreshNonce();
@@ -261,6 +311,9 @@ export default function PlannedSection({
   const [loadError, setLoadError] = useState(null);
   const [items, setItems] = useState([]);
   const [expandedId, setExpandedId] = useState(null);
+  const [internalPausedOpen, setInternalPausedOpen] = useState(false);
+  const pausedOpen = propPausedOpen !== undefined ? propPausedOpen : internalPausedOpen;
+  const togglePausedOpen = onTogglePausedOpen || (() => setInternalPausedOpen((v) => !v));
   const [internalDoneOpen, setInternalDoneOpen] = useState(false);
   const doneOpen = propDoneOpen !== undefined ? propDoneOpen : internalDoneOpen;
   const toggleDoneOpen = onToggleDoneOpen || (() => setInternalDoneOpen((v) => !v));
@@ -347,6 +400,30 @@ export default function PlannedSection({
     onFactChanged?.();
   }));
 
+  const pausedToggleRef = useRef(null);
+
+  const handlePauseToggle = (item) => {
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const restoreFocus = activeEl instanceof HTMLElement
+      && (activeEl.dataset.plannedToggle === String(item.id)
+        || (activeEl.closest('li.data-row') && activeEl.classList.contains('btn-secondary')));
+    const nextActive = !(item.active !== false);
+    return runAction(() => serialize(async () => {
+      await api.updatePlannedItem(item.id, { active: nextActive });
+      await refresh();
+      if (restoreFocus && typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => {
+          const movedToggle = document.querySelector(`[data-planned-toggle="${item.id}"]`);
+          if (movedToggle instanceof HTMLElement) {
+            movedToggle.focus({ preventScroll: true });
+          } else {
+            pausedToggleRef.current?.focus({ preventScroll: true });
+          }
+        });
+      }
+    }));
+  };
+
   const handleDelete = (item) => {
     if (!confirmAction(t('data.planned.deleteConfirm', { title: item.title }))) return;
     return runAction(() => serialize(async () => {
@@ -359,7 +436,12 @@ export default function PlannedSection({
   };
 
   const noAccounts = accounts.length === 0;
-  const pending = items.filter((i) => !i.done).sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+  const activePending = items
+    .filter((i) => !i.done && i.active !== false)
+    .sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+  const paused = items
+    .filter((i) => !i.done && i.active === false)
+    .sort((a, b) => (a.date || '').localeCompare(b.date || ''));
   const done = items.filter((i) => i.done).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   const matchesSearch = (i) => {
     const q = search.trim().toLowerCase();
@@ -368,7 +450,8 @@ export default function PlannedSection({
     const hay = [i.title, i.category, acc?.name].filter(Boolean).join(' ').toLowerCase();
     return hay.includes(q);
   };
-  const pendingView = pending.filter(matchesSearch);
+  const activeView = activePending.filter(matchesSearch);
+  const pausedView = paused.filter(matchesSearch);
   const doneView = done.filter(matchesSearch);
 
   const rowProps = (item) => ({
@@ -377,6 +460,7 @@ export default function PlannedSection({
     expanded: expandedId === item.id,
     onToggle: () => setExpandedId((id) => (id === item.id ? null : item.id)),
     onToggleDone: () => handleToggleDone(item),
+    onPauseToggle: () => handlePauseToggle(item),
     onUpdate: (payload) => handleUpdate(item, payload),
     onDelete: () => handleDelete(item),
   });
@@ -420,11 +504,11 @@ export default function PlannedSection({
             <PlannedItemForm accounts={accounts} submitLabel={t('common.create')} onSubmit={handleCreate} onCancel={() => setShowNew(false)} />
           )}
 
-          {pending.length === 0 && !showNew && (
+          {activePending.length === 0 && !showNew && (
             <div className="data-empty">
-              {/* "Nothing yet" would be a lie when completed operations exist and are visible
-                  on the line just below — the state is different, and so is the label. */}
-              <p>{done.length > 0 ? t('data.planned.emptyPending') : t('data.planned.empty')}</p>
+              {/* "Nothing yet" would be a lie when paused or completed operations exist and are visible
+                  just below — the state is different, and so is the label. */}
+              <p>{(paused.length > 0 || done.length > 0) ? t('data.planned.emptyPending') : t('data.planned.empty')}</p>
               {!noAccounts && (
                 <button type="button" className="btn-primary" onClick={() => setShowNew(true)}>
                   <Plus size={14} /> {t('data.planned.add')}
@@ -433,9 +517,9 @@ export default function PlannedSection({
             </div>
           )}
 
-          {pendingView.length > 0 && (
+          {activeView.length > 0 && (
             <BoundedList
-              items={pendingView}
+              items={activeView}
               previewCount={15}
               batchSize={15}
               mode="inline"
@@ -449,9 +533,25 @@ export default function PlannedSection({
             />
           )}
 
+          {paused.length > 0 && (
+            <div className="data-archive">
+              <button ref={pausedToggleRef} type="button" className="data-archive-toggle" aria-expanded={pausedOpen} onClick={togglePausedOpen}>
+                {pausedOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                {t('data.planned.pausedSection', { count: paused.length })}
+              </button>
+              {pausedOpen && (
+                <ul className="data-list data-list--archived">
+                  {pausedView.map((item) => (
+                    <PlannedRow key={item.id} {...rowProps(item)} className="data-row--archived" />
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+
           {done.length > 0 && (
             <div className="data-archive">
-              <button type="button" className="data-archive-toggle" onClick={toggleDoneOpen}>
+              <button type="button" className="data-archive-toggle" aria-expanded={doneOpen} onClick={toggleDoneOpen}>
                 {doneOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                 {t('data.planned.completedSection', { count: done.length })}
               </button>
@@ -463,7 +563,7 @@ export default function PlannedSection({
             </div>
           )}
 
-          {search.trim() && pendingView.length === 0 && doneView.length === 0 && (
+          {search.trim() && activeView.length === 0 && pausedView.length === 0 && doneView.length === 0 && (
             <p className="data-hint">{t('data.searchNoResults', { query: search })}</p>
           )}
         </>

@@ -323,6 +323,13 @@
     "payments": {
       "title": "Pagos",
       "empty": "Nada programado",
+      "emptyActive": "No hay pagos activos programados",
+      "pausedSection": "En pausa ({{count}})",
+      "pause": "Pausar",
+      "resume": "Reanudar",
+      "pauseAria": "Pausar «{{title}}»",
+      "resumeAria": "Reanudar «{{title}}»",
+      "toggleError": "No se pudo actualizar el estado del pago",
       "zeroAmount": "Importe cero",
       "income": "Ingreso",
       "expense": "Gasto",
@@ -519,7 +526,7 @@
       },
       "planned": {
         "title": "Planificado",
-        "description": "Operaciones futuras puntuales con fecha conocida y archivo de completadas"
+        "description": "Operaciones futuras puntuales con fecha conocida, pausa y archivo de completadas"
       },
       "recurring": {
         "title": "Recurrente",
@@ -954,7 +961,12 @@
       "emptyPending": "No hay partidas planificadas pendientes",
       "empty": "Aún no hay partidas planificadas",
       "add": "Añadir partida planificada",
+      "pausedSection": "En pausa ({{count}})",
       "completedSection": "Completadas ({{count}})",
+      "pause": "Pausar",
+      "resume": "Reanudar",
+      "pauseAria": "Pausar «{{title}}»",
+      "resumeAria": "Reanudar «{{title}}»",
       "titleRequired": "Introducir un título",
       "dateRequired": "Introducir una fecha",
       "accountRequired": "Seleccionar una cuenta",
@@ -1294,6 +1306,9 @@
     "PLANNED_ITEM_ALREADY_FULFILLED": "La partida planificada ya está cumplida por otro hecho financiero",
     "PLANNED_ITEM_ALREADY_DONE_UNLINKED": "La partida planificada ya está marcada como hecha sin un vínculo disponible",
     "PLANNED_ITEM_LINKED_FACT": "La partida planificada está vinculada a un hecho financiero independiente; reabrirla antes de cambiar: {{fields}}",
+    "PLANNED_ITEM_DONE_CANNOT_PAUSE": "Una partida planificada completada no se puede pausar",
+    "PLANNED_ITEM_INACTIVE_DONE": "Una partida planificada en pausa no se puede marcar como hecha sin reanudarla antes",
+    "PLANNED_ITEM_INACTIVE_FULFILL": "Una partida planificada en pausa no se puede cumplir",
     "PLANNED_CURRENCY_MISMATCH": "Una partida planificada solo se puede marcar como hecha si su divisa coincide con la de la cuenta ({{accountCurrency}}); ahora es {{plannedCurrency}}",
     "TRANSFER_CANNOT_FULFILL_PLANNED": "Una transferencia no puede cumplir una partida planificada",
     "OPERATION_NOT_FOUND": "Operación no encontrada",

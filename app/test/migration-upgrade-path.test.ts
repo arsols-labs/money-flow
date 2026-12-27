@@ -179,13 +179,14 @@ describe('incremental migration upgrade path (0001..0020 -> seed -> 0021..0030)'
     const fxRow = await env.DB.prepare(`SELECT code, rate_e9 FROM fx_rates WHERE code = 'EUR'`).first<{ code: string; rate_e9: number }>();
     expect(fxRow).toEqual({ code: 'EUR', rate_e9: 1085000000 });
 
-    const plannedRow = await env.DB.prepare(`SELECT id, title, amount_minor, done FROM planned_items WHERE id = ?`).bind(planned!.id).first<{
+    const plannedRow = await env.DB.prepare(`SELECT id, title, amount_minor, done, active FROM planned_items WHERE id = ?`).bind(planned!.id).first<{
       id: number;
       title: string;
       amount_minor: number;
       done: number;
+      active: number;
     }>();
-    expect(plannedRow).toEqual({ id: planned!.id, title: 'Annual Insurance', amount_minor: -45000, done: 0 });
+    expect(plannedRow).toEqual({ id: planned!.id, title: 'Annual Insurance', amount_minor: -45000, done: 0, active: 1 });
 
     const opRow = await env.DB.prepare(
       `SELECT id, item, amount_minor, comment, receipt_url, fiscal_receipt_id, import_batch_id FROM operations WHERE id = ?`,
@@ -292,5 +293,15 @@ describe('incremental migration upgrade path (0001..0020 -> seed -> 0021..0030)'
     ).run();
     expect(claimFirst.meta?.changes).toBe(1);
     expect(claimSecond.meta?.changes).toBe(0);
+
+    // 8. Verify 0032 added active flag + partial index on planned_items and enforces done/active invariant
+    await env.DB.prepare(`UPDATE planned_items SET active = 0 WHERE id = ?`).bind(planned!.id).run();
+    const pausedPlanned = await env.DB.prepare(
+      `SELECT active FROM planned_items WHERE id = ?`,
+    ).bind(planned!.id).first<{ active: number }>();
+    expect(pausedPlanned?.active).toBe(0);
+    await expect(
+      env.DB.prepare(`UPDATE planned_items SET done = 1 WHERE id = ?`).bind(planned!.id).run(),
+    ).rejects.toThrow(/constraint failed/i);
   });
 });

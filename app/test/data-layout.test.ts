@@ -185,6 +185,10 @@ describe('dataLayout logic & persistence', () => {
       expect(filters.recurringOpen).toBe(false);
       expect(filters.ratesOpen).toBe(false);
       expect(filters.rulesOpen).toBe(false);
+      expect(filters.archivedAccountsOpen).toBe(false);
+      expect(filters.pausedPlannedOpen).toBe(false);
+      expect(filters.donePlannedOpen).toBe(false);
+      expect(filters.pausedRecurringOpen).toBe(false);
       expect(filters.operationsLimit).toBe(10);
     });
 
@@ -210,6 +214,7 @@ describe('dataLayout logic & persistence', () => {
         ratesOpen: false,
         rulesOpen: true,
         archivedAccountsOpen: true,
+        pausedPlannedOpen: true,
         donePlannedOpen: true,
         pausedRecurringOpen: true,
         operationsLimit: 50 as const,

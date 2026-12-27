@@ -220,3 +220,76 @@ describe('independent money and date signals', () => {
     expect(html.match(/upcoming-row--overdue/g)).toHaveLength(1);
   });
 });
+
+describe('UpcomingSection and UpcomingList pause/resume controls', () => {
+  const activePlanned = {
+    date: '2026-09-06',
+    amount_minor: -2500,
+    occurrence_count: 1,
+    currency: 'USD',
+    amount_base_minor: -2500,
+    title: 'Desk lamp',
+    account_name: 'Checking',
+    kind: 'planned',
+    source_id: 11,
+  };
+  const pausedRecurring = {
+    date: '2026-09-01',
+    amount_minor: -1500,
+    occurrence_count: 1,
+    currency: 'USD',
+    amount_base_minor: -1500,
+    title: 'Gym pass',
+    account_name: 'Checking',
+    kind: 'recurring',
+    source_id: 22,
+  };
+
+  it('omits pause buttons when onPauseToggle is not provided', () => {
+    const html = renderToStaticMarkup(React.createElement(UpcomingList, {
+      items: [activePlanned], baseCurrency: 'USD', asOf,
+    }));
+    expect(html).not.toContain('upcoming-row--interactive');
+    expect(html).not.toContain('icon-btn--toggle');
+  });
+
+  it('renders pause/resume buttons, paused drawer, suppressed overdue highlight, and emptyActive state', () => {
+    const html = renderToStaticMarkup(React.createElement(UpcomingSection, {
+      items: [activePlanned],
+      pausedItems: [pausedRecurring],
+      baseCurrency: 'USD',
+      asOf,
+      pausedOpen: true,
+      onTogglePausedOpen: () => {},
+      onPauseToggle: () => {},
+      busyKey: 'planned:11',
+      actionError: 'Ошибка паузы',
+    }));
+
+    expect(html).toContain('Ошибка паузы');
+    expect(html).toContain('upcoming-row--interactive');
+    expect(html).toContain('icon-btn icon-btn--toggle');
+    expect(html).toContain('disabled=""');
+    expect(html).toContain('Приостановить «Desk lamp»');
+    expect(html).toContain('upcoming-paused-archive');
+    expect(html).toContain('Приостановленные (1)');
+    expect(html).toContain('upcoming-row--paused');
+    expect(html).toContain('Возобновить «Gym pass»');
+    // Paused rows must not show overdue styling or overdue label even if date < asOf
+    expect(html).not.toContain('upcoming-row--overdue');
+    expect(html).not.toContain('Просрочено');
+
+    const emptyActiveHtml = renderToStaticMarkup(React.createElement(UpcomingSection, {
+      items: [],
+      pausedItems: [pausedRecurring],
+      baseCurrency: 'USD',
+      asOf,
+      pausedOpen: false,
+      onTogglePausedOpen: () => {},
+      onPauseToggle: () => {},
+    }));
+    expect(emptyActiveHtml).toContain('Активных запланированных платежей нет');
+    expect(emptyActiveHtml).toContain('Приостановленные (1)');
+    expect(emptyActiveHtml).not.toContain('Gym pass');
+  });
+});

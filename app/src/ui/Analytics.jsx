@@ -561,7 +561,7 @@ function ReceiptCard({ receipt, baseCurrency, onOpenChange = undefined }) {
         <div className="receipt-merchant">
           {receipt.merchant}
           <span className="receipt-meta">
-            {receipt.account_name ? `${receipt.account_name} · ` : ''}{t('analytics.receipt.lineItems', { count: receipt.positions_count })}
+            {receipt.account_name ? `${receipt.account_name} · ` : ''}{t('analytics.receipt.lineItems', { count: receipt.positions_count })}{receipt.fiscal_receipt_id ? ` · ${t('data.receipts.pfr', { id: receipt.fiscal_receipt_id })}` : ''}
           </span>
         </div>
         <div className="receipt-total">
@@ -670,6 +670,7 @@ export function AnalyticsReceiptList({
                   key={`order-${item.order.id}`}
                   order={item.order}
                   nestedCards={item.nested}
+                  amountStyle="analytics"
                   onRename={onRenameOrder ? (name) => onRenameOrder(item.order.id, name) : null}
                   renderNested={(receipt) => (
                     <ReceiptCard
@@ -689,6 +690,7 @@ export function AnalyticsReceiptList({
                   key={`manual-${item.group.id}`}
                   manualGroup={item.group}
                   nestedCards={item.nested}
+                  amountStyle="analytics"
                   onRename={onRename ? (name) => onRename(item.group.id, name) : null}
                   renderNested={(receipt) => (
                     <ReceiptCard

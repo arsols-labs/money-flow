@@ -439,4 +439,142 @@ describe('receipt group UI', () => {
     expect(html).toContain(i18n.t('data.receiptGroups.kind'));
     expect(html.match(/class="receipt"/g)?.length).toBe(2);
   });
+
+  it('splits same-store same-day 2-PFR manual group members with PFR metadata and unsigned Analytics header totals', () => {
+    const visitCard = {
+      id: 'manual_2026-12-03_1_Boutique',
+      date: '2026-12-03',
+      store: 'Boutique',
+      merchant: 'Boutique',
+      account_name: 'Synth RSD',
+      account_currency: 'RSD',
+      receipt_total_minor: 342100,
+      receipt_total_base_minor: 3154,
+      positions_count: 5,
+      lines: [
+        { id: 1, item: 'Item 1', category: null, subcategory: null, amount_minor: -2500, kind: 'expense', converted_minor: 23, comment: null, receipt_url: null },
+        { id: 2, item: 'Item 2', category: null, subcategory: null, amount_minor: -39900, kind: 'expense', converted_minor: 368, comment: null, receipt_url: null },
+        { id: 3, item: 'Item 3', category: null, subcategory: null, amount_minor: -39900, kind: 'expense', converted_minor: 368, comment: null, receipt_url: null },
+        { id: 4, item: 'Item 4', category: null, subcategory: null, amount_minor: -159900, kind: 'expense', converted_minor: 1474, comment: null, receipt_url: null },
+        { id: 5, item: 'Item 5', category: null, subcategory: null, amount_minor: -99900, kind: 'expense', converted_minor: 921, comment: null, receipt_url: null },
+      ],
+    };
+    const sameStoreGroup = {
+      id: 22,
+      kind: 'manual',
+      name: 'Boutique',
+      place: 'Boutique',
+      date: '2026-12-03',
+      number: 22,
+      receipts: [
+        {
+          receipt_key: 'pfr:PFR-10613',
+          resolution: 'resolved',
+          operation_ids: [1, 2, 3, 4],
+          fiscal_receipt_id: 'PFR-10613',
+          date: '2026-12-03',
+          store: 'Boutique',
+          currency: 'RSD',
+          posted_minor: -242200,
+          base_minor: -2233,
+        },
+        {
+          receipt_key: 'pfr:PFR-10617',
+          resolution: 'resolved',
+          operation_ids: [5],
+          fiscal_receipt_id: 'PFR-10617',
+          date: '2026-12-03',
+          store: 'Boutique',
+          currency: 'RSD',
+          posted_minor: -99900,
+          base_minor: -921,
+        },
+      ],
+      subtotals: [{ currency: 'RSD', posted_minor: -342100, document_minor: null, document_known: false }],
+      base_currency: 'USD',
+      total_minor: -342100,
+      total_currency: 'RSD',
+      missing_rates: [],
+      incomplete: false,
+      multi_currency: false,
+    };
+
+    const norm = renderToStaticMarkup(React.createElement(AnalyticsReceiptList as any, {
+      receipts: [visitCard],
+      receiptGroups: [sameStoreGroup],
+      purchaseOrders: [],
+      baseCurrency: 'USD',
+    })).replaceAll('\u00a0', ' ');
+    expect(norm).not.toContain('-RSD 3,421.00');
+    expect(norm).not.toContain('≈ -$31.54');
+    expect(norm).toContain('RSD 3,421.00');
+    expect(norm).toContain('≈ $31.54');
+    expect(norm.match(/class="receipt"/g)?.length).toBe(2);
+    expect(norm).toContain('PFR PFR-10613');
+    expect(norm).toContain('PFR PFR-10617');
+    expect(norm).toContain('RSD 2,422.00');
+    expect(norm).toContain('RSD 999.00');
+  });
+
+  it('formats PurchaseOrderCard Analytics totals for net refunds (+) and zero while keeping Data signed negative totals', () => {
+    const manualExpense = {
+      id: 22,
+      kind: 'manual',
+      name: 'Boutique',
+      place: 'Boutique',
+      date: '2026-12-03',
+      number: 22,
+      receipts: [{
+        receipt_key: 'pfr:PFR-10613',
+        resolution: 'resolved',
+        operation_ids: [4],
+        fiscal_receipt_id: 'PFR-10613',
+        date: '2026-12-03',
+        store: 'Boutique',
+        currency: 'RSD',
+        posted_minor: -342100,
+        base_minor: -3154,
+      }],
+      subtotals: [{ currency: 'RSD', posted_minor: -342100, document_minor: null, document_known: false }],
+      base_currency: 'USD',
+      total_minor: -342100,
+      total_currency: 'RSD',
+      missing_rates: [],
+      incomplete: false,
+      multi_currency: false,
+    };
+
+    const signedDataHtml = renderToStaticMarkup(React.createElement(PurchaseOrderCard as any, {
+      manualGroup: manualExpense,
+      nestedCards: [receipt],
+    })).replaceAll('\u00a0', ' ');
+    expect(signedDataHtml).toContain('-RSD 3,421.00');
+    expect(signedDataHtml).toContain('≈ -$31.54');
+
+    const analyticsRefundHtml = renderToStaticMarkup(React.createElement(PurchaseOrderCard as any, {
+      manualGroup: {
+        ...manualExpense,
+        receipts: [{ ...manualExpense.receipts[0], posted_minor: 5000, base_minor: 46 }],
+        total_minor: 5000,
+      },
+      nestedCards: [receipt],
+      amountStyle: 'analytics',
+    })).replaceAll('\u00a0', ' ');
+    expect(analyticsRefundHtml).toContain('+RSD 50.00');
+    expect(analyticsRefundHtml).toContain('≈ +$0.46');
+
+    const analyticsZeroHtml = renderToStaticMarkup(React.createElement(PurchaseOrderCard as any, {
+      manualGroup: {
+        ...manualExpense,
+        receipts: [{ ...manualExpense.receipts[0], posted_minor: 0, base_minor: 0 }],
+        total_minor: 0,
+      },
+      nestedCards: [receipt],
+      amountStyle: 'analytics',
+    })).replaceAll('\u00a0', ' ');
+    const analyticsZeroHeader = analyticsZeroHtml.split('class="order-card-body"')[0] ?? '';
+    expect(analyticsZeroHeader).toContain('RSD 0.00<span class="receipt-usd">≈ $0.00</span>');
+    expect(analyticsZeroHeader).not.toContain('-RSD');
+    expect(analyticsZeroHeader).not.toContain('+RSD');
+  });
 });

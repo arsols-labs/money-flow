@@ -181,6 +181,7 @@ describe('dashboardLayout logic & persistence', () => {
   it('handles pulse filters persistence and reset', () => {
     const defaultFilters = loadPulseFilters();
     expect(defaultFilters).toEqual(DEFAULT_PULSE_FILTERS);
+    expect(defaultFilters.pausedUpcomingOpen).toBe(false);
 
     const customFilters = {
       forecastPeriod: 'year',
@@ -191,10 +192,18 @@ describe('dashboardLayout logic & persistence', () => {
       upcomingFilter: 'expense',
       accountsGroupMode: 'country',
       upcomingOpen: false,
+      pausedUpcomingOpen: true,
       accountsOpen: false,
     };
     savePulseFilters(customFilters);
     expect(loadPulseFilters()).toEqual(customFilters);
+
+    // Legacy persisted filters without pausedUpcomingOpen sanitize to false
+    store['mf_pulse_filters_v1'] = JSON.stringify({
+      forecastPeriod: 'year',
+      upcomingOpen: false,
+    });
+    expect(loadPulseFilters().pausedUpcomingOpen).toBe(false);
 
     const reset = resetPulseFilters();
     expect(reset).toEqual(DEFAULT_PULSE_FILTERS);

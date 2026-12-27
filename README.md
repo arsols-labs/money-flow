@@ -28,7 +28,7 @@ Three starter skills ship today (**FX updater**, **receipt processor**, **bank s
 
 ## Quick start (self-host on your Cloudflare account)
 
-Node.js **22.13+** is required ([nodejs.org](https://nodejs.org/)).
+Node.js **22.19+** is required ([nodejs.org](https://nodejs.org/)).
 
 ```bash
 git clone https://github.com/arsols-labs/money-flow.git
@@ -107,7 +107,7 @@ Example client config (package name may change as the public tree rolls out):
 
 A modern PWA (install from the browser, no app store):
 
-- **Pulse** — forward runway and upcoming commitments
+- **Pulse** — forward runway and upcoming commitments; pause a planned payment to see the forecast without it
 - **Analytics** — spend that supports the forecast
 - **Accounts** — multicurrency, multi-country picture
 - **Search & filters** — when chat is not the right tool

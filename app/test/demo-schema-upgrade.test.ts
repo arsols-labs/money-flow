@@ -56,7 +56,7 @@ describe('demo schema upgrades', { timeout: 30_000 }, () => {
     await legacy(stub);
     await repeatAccess(stub);
     await runInDurableObject(stub, (_instance, state) => {
-      expect(state.storage.kv.get(VERSION_KEY)).toBe(32);
+      expect(state.storage.kv.get(VERSION_KEY)).toBe(33);
       const sets = state.storage.sql.exec<{ set_key: string }>('SELECT set_key FROM rule_sets ORDER BY set_key').toArray();
       expect(sets.map((row) => row.set_key)).toEqual(['migrated-category-rules', 'migrated-user-templates']);
       const entries = state.storage.sql.exec<{ entry_key: string }>('SELECT entry_key FROM rule_entries ORDER BY entry_key').toArray();
@@ -64,6 +64,13 @@ describe('demo schema upgrades', { timeout: 30_000 }, () => {
       expect(state.storage.sql.exec('SELECT * FROM category_rules').toArray()).toHaveLength(1);
       expect(state.storage.sql.exec('SELECT * FROM statement_templates').toArray()).toHaveLength(1);
       expect(state.storage.sql.exec<{ operation: string }>('SELECT operation FROM receipt_group_requests').one().operation).toBe('rename');
+      const plannedCols = state.storage.sql.exec<{ name: string; dflt_value: string | null }>(
+        'PRAGMA table_info(planned_items)',
+      ).toArray();
+      expect(plannedCols.find((col) => col.name === 'active')?.dflt_value).toBe('1');
+      expect(
+        state.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_planned_items_active_date'").toArray(),
+      ).toHaveLength(1);
       const recurringCols = state.storage.sql.exec<{ name: string; dflt_value: string | null }>(
         "PRAGMA table_info(recurring_items)",
       ).toArray();
@@ -145,7 +152,7 @@ describe('demo schema upgrades', { timeout: 30_000 }, () => {
     });
     await repeatAccess(stub);
     await runInDurableObject(stub, (_instance, state) => {
-      expect(state.storage.kv.get(VERSION_KEY)).toBe(32);
+      expect(state.storage.kv.get(VERSION_KEY)).toBe(33);
       expect(state.storage.sql.exec('SELECT * FROM rule_entries').toArray()).toHaveLength(2);
     });
   });
@@ -162,7 +169,7 @@ describe('demo schema upgrades', { timeout: 30_000 }, () => {
     await stub.ledgerQuery('DELETE FROM settings', []);
     await repeatAccess(stub);
     await runInDurableObject(stub, async (_instance, state) => {
-      expect(state.storage.kv.get(VERSION_KEY)).toBe(32);
+      expect(state.storage.kv.get(VERSION_KEY)).toBe(33);
       expect(state.storage.sql.exec('SELECT * FROM settings').toArray()).toEqual([]);
       expect(state.storage.sql.exec('SELECT * FROM rule_entries').toArray()).toEqual([]);
       for (const table of RULE_TABLES) {
@@ -197,7 +204,7 @@ describe('demo schema upgrades', { timeout: 30_000 }, () => {
 
     await repeatAccess(stub);
     await runInDurableObject(stub, (_instance, state) => {
-      expect(state.storage.kv.get(VERSION_KEY)).toBe(32);
+      expect(state.storage.kv.get(VERSION_KEY)).toBe(33);
       const sets = state.storage.sql.exec<{ set_key: string; state: string }>(
         "SELECT set_key, state FROM rule_sets WHERE domain = 'currency_standards'",
       ).toArray();
@@ -239,7 +246,7 @@ describe('demo schema upgrades', { timeout: 30_000 }, () => {
     await evictDurableObject(stub);
     await stub.ensureReady();
     await runInDurableObject(stub, (_instance, state) => {
-      expect(state.storage.kv.get(VERSION_KEY)).toBe(32);
+      expect(state.storage.kv.get(VERSION_KEY)).toBe(33);
       const sets = state.storage.sql.exec<{ set_key: string }>(
         "SELECT set_key FROM rule_sets WHERE domain = 'currency_standards'",
       ).toArray();
@@ -265,7 +272,7 @@ describe('demo schema upgrades', { timeout: 30_000 }, () => {
     });
     await repeatAccess(stub);
     await runInDurableObject(stub, (_instance, state) => {
-      expect(state.storage.kv.get(VERSION_KEY)).toBe(32);
+      expect(state.storage.kv.get(VERSION_KEY)).toBe(33);
       const baseSetting = state.storage.sql.exec<{ value: string }>(
         "SELECT value FROM settings WHERE key = 'base_currency'",
       ).one();

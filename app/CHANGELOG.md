@@ -2,6 +2,50 @@
 
 All notable changes to the Money Flow app are documented here.
 
+## 2.57.4 - 2026-12-27
+
+### Added
+
+- **Pause and resume for one-off planned items**:
+  - Pause or resume a planned item from Pulse or from Data → Planned. Paused items stay in a separate collapsed list and are left out of the balance forecast until you resume them.
+  - MCP: `planned_item_add` and `planned_item_update` accept `active`, and `forecast_get` returns paused items in `paused_upcoming`.
+  - A paused item cannot be marked done or matched to an existing operation until it is resumed, and a completed item cannot be paused.
+  - Backups keep the paused state. Backups made by earlier versions still import, with every planned item active.
+- The demo data includes one paused planned item, and existing demo sessions upgrade automatically (`DemoSession` schema version `33`).
+
+### Fixed
+
+- Analytics shows each receipt of a receipt group or provider order as its own card, with its fiscal receipt number, when the receipts come from the same store on the same day. Before, they were merged into one card.
+- Group and order totals in Analytics use the same sign style as the other Analytics receipts: expenses without a minus, net refunds with a plus.
+
+### Security
+
+- Replaced the built-in list of extra trusted hosts with the optional `EXTRA_ALLOWED_HOSTS` setting. It accepts exact host names only and is empty by default.
+- Demo session identifiers are hashed before they are used in KV key names for exchange-rate refreshes.
+- Updated runtime and development dependencies, including `es-toolkit` 1.54.0, which closes a high-severity advisory.
+
+### Changed
+
+- **Node.js 22.19 or newer is now required** (`engines.node >=22.19.0`, before: 22.13), because the current Wrangler needs it. Setup and update check the version first.
+- `planned_item_add` over MCP now rejects unknown fields instead of ignoring them.
+- The `money-flow-receipt-processor` skill skips paused planned items when it matches receipts.
+
+### Database
+
+`0001_initial_schema.sql` and `0021` through `0031` are unchanged. One new additive, forward-only migration:
+
+- `0032_planned_items_active.sql` adds `planned_items.active` (existing items stay active) and an index for active items.
+
+### Upgrading
+
+Check `node --version` first and install Node.js 22.19 or newer if needed. Then, from your clone on `main` (with an existing `wrangler.local.jsonc`):
+
+```bash
+git pull && cd app && npm run update
+```
+
+Preview without making changes using `npm run update -- --dry-run`. Do not replace `0001_initial_schema.sql` on a database that already applied it.
+
 ## 2.55.16 - 2026-11-29
 
 ### Added

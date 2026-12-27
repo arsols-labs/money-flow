@@ -124,6 +124,13 @@ describe('MCP application documentation', () => {
     expect(rules).toContain('only USD with minor_digits=2 and is_fx_anchor=true');
     expect(rules).toContain('Policies must never post operations or move money.');
     expect(rules).toContain('rule_preview_match evaluates active rules only');
+
+    const planning = (await rpc(['read'], 'resources/read', { uri: `${MCP_DOCS_INDEX_URI}planning` })).result.contents[0].text;
+    expect(planning).toContain('active=false');
+    expect(planning).toContain('paused_upcoming');
+    expect(planning).toContain('PLANNED_ITEM_DONE_CANNOT_PAUSE');
+    expect(planning).toContain('PLANNED_ITEM_INACTIVE_DONE');
+    expect(planning).toContain('PLANNED_ITEM_INACTIVE_FULFILL');
   });
 
   it('publishes initialize serverInfo metadata and instructions pointing to tools/list and money-flow://docs/', async () => {

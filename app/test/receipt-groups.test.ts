@@ -8,6 +8,7 @@ import {
   receiptGroupRenameTarget,
   resolveReceiptGroupDate,
   resolveReceiptGroupPlace,
+  type DatedReceiptCard,
   type ReceiptGroup,
   type ReceiptIdentityOperation,
 } from '../src/shared/receipt-groups';
@@ -520,5 +521,297 @@ describe('receipt group rename target and analytics nesting', () => {
         'manual_2026-11-24_1_PerSu Market',
       ]);
     }
+  });
+
+  it('splits a same-store same-day Analytics visit card per manual group member in member order without loose duplicates', () => {
+    const visitCard: DatedReceiptCard & { store: string; merchant: string } = {
+      id: 'manual_2026-12-03_1_Boutique',
+      date: '2026-12-03',
+      store: 'Boutique',
+      merchant: 'Boutique',
+      receipt_total_minor: 342100,
+      receipt_total_base_minor: 3154,
+      positions_count: 5,
+      lines: [
+        { id: 4486, amount_minor: -2500, converted_minor: 23 },
+        { id: 4489, amount_minor: -39900, converted_minor: 368 },
+        { id: 4490, amount_minor: -39900, converted_minor: 368 },
+        { id: 4491, amount_minor: -99900, converted_minor: 921 },
+        { id: 4492, amount_minor: -159900, converted_minor: 1474 },
+      ],
+    };
+    const sameStoreGroup: ReceiptGroup = {
+      id: 22,
+      kind: 'manual',
+      name: 'Boutique',
+      place: 'Boutique',
+      date: '2026-12-03',
+      number: 22,
+      receipts: [
+        {
+          receipt_key: 'pfr:PFR-A-10613',
+          resolution: 'resolved',
+          operation_ids: [4486, 4489, 4490, 4492],
+          fiscal_receipt_id: 'PFR-A-10613',
+          date: '2026-12-03',
+          store: 'Boutique',
+          currency: 'RSD',
+          posted_minor: -242200,
+          base_minor: -2233,
+        },
+        {
+          receipt_key: 'pfr:PFR-B-10617',
+          resolution: 'resolved',
+          operation_ids: [4491],
+          fiscal_receipt_id: 'PFR-B-10617',
+          date: '2026-12-03',
+          store: 'Boutique',
+          currency: 'RSD',
+          posted_minor: -99900,
+          base_minor: -921,
+        },
+      ],
+      subtotals: [{ currency: 'RSD', posted_minor: -342100, document_minor: null, document_known: false }],
+      base_currency: 'USD',
+      total_minor: -342100,
+      total_currency: 'RSD',
+      missing_rates: [],
+      incomplete: false,
+      multi_currency: false,
+    };
+
+    for (const feed of [
+      nestManualGroupsInReceiptList([visitCard], [sameStoreGroup]),
+      nestReceiptGroupsAndOrdersInReceiptList([visitCard], [sameStoreGroup], []),
+    ]) {
+      expect(feed).toHaveLength(1);
+      const entry = feed[0];
+      expect(entry?.kind).toBe('group');
+      if (entry?.kind !== 'group') return;
+      expect(entry.value.nested).toHaveLength(2);
+      expect(entry.value.nested.map((card) => ({
+        id: card.id,
+        fiscal_receipt_id: card.fiscal_receipt_id,
+        positions_count: card.positions_count,
+        receipt_total_minor: card.receipt_total_minor,
+        receipt_total_base_minor: card.receipt_total_base_minor,
+        lineIds: card.lines.map((line) => line.id),
+      }))).toEqual([
+        {
+          id: 'manual_2026-12-03_1_Boutique::group-22::pfr:PFR-A-10613',
+          fiscal_receipt_id: 'PFR-A-10613',
+          positions_count: 4,
+          receipt_total_minor: 242200,
+          receipt_total_base_minor: 2233,
+          lineIds: [4486, 4489, 4490, 4492],
+        },
+        {
+          id: 'manual_2026-12-03_1_Boutique::group-22::pfr:PFR-B-10617',
+          fiscal_receipt_id: 'PFR-B-10617',
+          positions_count: 1,
+          receipt_total_minor: 99900,
+          receipt_total_base_minor: 921,
+          lineIds: [4491],
+        },
+      ]);
+    }
+  });
+
+  it('splits 2 grouped PFR members + 1 loose operation on the same visit card with full line conservation', () => {
+    const visitCard: DatedReceiptCard & { store: string; merchant: string } = {
+      id: 'manual_2026-12-03_1_Boutique',
+      date: '2026-12-03',
+      store: 'Boutique',
+      merchant: 'Boutique',
+      receipt_total_minor: 2500,
+      receipt_total_base_minor: 25,
+      positions_count: 3,
+      lines: [
+        { id: 11, amount_minor: -1000, converted_minor: -10 },
+        { id: 12, amount_minor: -800, converted_minor: -8 },
+        { id: 13, amount_minor: -700, converted_minor: -7 },
+      ],
+    };
+    const group: ReceiptGroup = {
+      ...manualGroup(31, [11], '2026-12-03'),
+      receipts: [
+        {
+          receipt_key: 'pfr:PFR-1',
+          resolution: 'resolved',
+          operation_ids: [11],
+          fiscal_receipt_id: 'PFR-1',
+          date: '2026-12-03',
+          store: 'Boutique',
+          currency: 'RSD',
+          posted_minor: -1000,
+          base_minor: -10,
+        },
+        {
+          receipt_key: 'pfr:PFR-2',
+          resolution: 'resolved',
+          operation_ids: [12],
+          fiscal_receipt_id: 'PFR-2',
+          date: '2026-12-03',
+          store: 'Boutique',
+          currency: 'RSD',
+          posted_minor: -800,
+          base_minor: -8,
+        },
+      ],
+    };
+
+    const feed = nestReceiptGroupsAndOrdersInReceiptList([visitCard], [group], []);
+    expect(feed.map((entry) => entry.kind)).toEqual(['group', 'receipt']);
+    const [groupEntry, looseEntry] = feed;
+    expect(groupEntry?.kind).toBe('group');
+    expect(looseEntry?.kind).toBe('receipt');
+    if (groupEntry?.kind !== 'group' || looseEntry?.kind !== 'receipt') return;
+
+    expect(groupEntry.value.nested.map((c) => c.fiscal_receipt_id)).toEqual(['PFR-1', 'PFR-2']);
+    expect(looseEntry.value.id).toBe('manual_2026-12-03_1_Boutique::loose');
+    expect(looseEntry.value.lines.map((l) => l.id)).toEqual([13]);
+    expect(looseEntry.value.receipt_total_minor).toBe(700);
+    expect(looseEntry.value.receipt_total_base_minor).toBe(7);
+
+    const seenLineIds = [
+      ...groupEntry.value.nested.flatMap((c) => c.lines.map((l) => l.id)),
+      ...looseEntry.value.lines.map((l) => l.id),
+    ].sort((a, b) => a - b);
+    expect(seenLineIds).toEqual([11, 12, 13]);
+  });
+
+  it('splits a provider order PFR component and op: adjustment sharing the same visit card', () => {
+    const sharedVisitCard: DatedReceiptCard & { store: string; merchant: string } = {
+      id: 'manual_2026-11-24_1_PerSu Market',
+      date: '2026-11-24',
+      store: 'PerSu Market',
+      merchant: 'PerSu Market',
+      receipt_total_minor: 385890,
+      receipt_total_base_minor: 3583,
+      positions_count: 2,
+      lines: [
+        { id: 101, amount_minor: -383388, converted_minor: 3560 },
+        { id: 102, amount_minor: -2502, converted_minor: 23 },
+      ],
+    };
+    const order: ProjectedOrder = {
+      id: 9,
+      provider: 'wolt',
+      provider_order_id: 'wolt-order-9',
+      order_date: '2026-11-24',
+      order_total_minor: 385890,
+      order_total_currency: 'RSD',
+      order_total_source: 'provider_document',
+      order_total_reference: null,
+      display_name: null,
+      place: 'PerSu Market',
+      note: 'PerSu Market',
+      revision: 1,
+      components: [
+        {
+          id: 1,
+          component_type: 'goods',
+          target_kind: 'pfr',
+          pfr_canonical: 'PERSU-1',
+          label: null,
+          expected_amount_minor: null,
+          expected_currency: null,
+          resolved: true,
+          conflict: false,
+          reason: null,
+          operation_ids: [101],
+        },
+        {
+          id: null,
+          component_type: 'other',
+          target_kind: 'operation',
+          pfr_canonical: null,
+          receipt_key: 'op:aaaaaaaa-aaaa-4aaa-8aaa-000000000102',
+          operation_token: 'aaaaaaaa-aaaa-4aaa-8aaa-000000000102',
+          label: 'Weight adjustment',
+          expected_amount_minor: null,
+          expected_currency: null,
+          resolved: true,
+          conflict: false,
+          reason: null,
+          operation_ids: [102],
+        },
+      ],
+      posted: [{ currency: 'RSD', posted_total_minor: 385890, operation_ids: [101, 102], base_minor: 3583 }],
+      expected_missing: [],
+      not_counted: [],
+      status: 'complete',
+      conflict: false,
+      difference_minor: 0,
+      base_currency: 'USD',
+      posted_base_minor: 3583,
+      missing_rates: [],
+    };
+
+    const feed = nestReceiptGroupsAndOrdersInReceiptList([sharedVisitCard], [], [order]);
+    expect(feed).toHaveLength(1);
+    const entry = feed[0];
+    expect(entry?.kind).toBe('order');
+    if (entry?.kind !== 'order') return;
+    expect(entry.value.nested).toHaveLength(2);
+    expect(entry.value.nested[0]?.fiscal_receipt_id).toBe('PERSU-1');
+    expect(entry.value.nested[0]?.receipt_total_minor).toBe(383388);
+    expect(entry.value.nested[1]?.fiscal_receipt_id).toBeNull();
+    expect(entry.value.nested[1]?.receipt_total_minor).toBe(2502);
+  });
+
+  it('splits two same-store op: receipts without PFR in one manual group into separate nested cards', () => {
+    const visitCard: DatedReceiptCard & { store: string; merchant: string } = {
+      id: 'manual_2026-11-04_2_Notion',
+      date: '2026-11-04',
+      store: 'Notion Labs',
+      merchant: 'Notion Labs',
+      receipt_total_minor: 6070,
+      receipt_total_base_minor: 6070,
+      positions_count: 2,
+      lines: [
+        { id: 4140, amount_minor: -3035, converted_minor: 3035 },
+        { id: 4142, amount_minor: -3035, converted_minor: 3035 },
+      ],
+    };
+    const group: ReceiptGroup = {
+      ...manualGroup(5, [4140], '2026-11-04'),
+      receipts: [
+        {
+          receipt_key: 'op:2391a63b-b2cb-4b63-9836-a31755104b96',
+          resolution: 'resolved',
+          operation_ids: [4140],
+          fiscal_receipt_id: null,
+          date: '2026-11-04',
+          store: 'Notion Labs',
+          currency: 'USD',
+          posted_minor: -3035,
+          base_minor: -3035,
+        },
+        {
+          receipt_key: 'op:c32ea8dc-c790-45a7-8ffa-36d90f5db6a4',
+          resolution: 'resolved',
+          operation_ids: [4142],
+          fiscal_receipt_id: null,
+          date: '2026-11-04',
+          store: 'Notion Labs',
+          currency: 'USD',
+          posted_minor: -3035,
+          base_minor: -3035,
+        },
+      ],
+    };
+
+    const feed = nestReceiptGroupsAndOrdersInReceiptList([visitCard], [group], []);
+    expect(feed).toHaveLength(1);
+    const entry = feed[0];
+    expect(entry?.kind).toBe('group');
+    if (entry?.kind !== 'group') return;
+    expect(entry.value.nested).toHaveLength(2);
+    expect(entry.value.nested.map((c) => c.id)).toEqual([
+      'manual_2026-11-04_2_Notion::group-5::op:2391a63b-b2cb-4b63-9836-a31755104b96',
+      'manual_2026-11-04_2_Notion::group-5::op:c32ea8dc-c790-45a7-8ffa-36d90f5db6a4',
+    ]);
+    expect(entry.value.nested.map((c) => c.fiscal_receipt_id)).toEqual([null, null]);
   });
 });

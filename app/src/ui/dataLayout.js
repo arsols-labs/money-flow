@@ -94,6 +94,7 @@ export const DEFAULT_DATA_FILTERS = {
   ratesOpen: false,
   rulesOpen: false,
   archivedAccountsOpen: false,
+  pausedPlannedOpen: false,
   donePlannedOpen: false,
   pausedRecurringOpen: false,
   operationsLimit: 10,
@@ -240,6 +241,9 @@ export function loadDataFilters() {
       archivedAccountsOpen: typeof parsed.archivedAccountsOpen === 'boolean'
         ? parsed.archivedAccountsOpen
         : DEFAULT_DATA_FILTERS.archivedAccountsOpen,
+      pausedPlannedOpen: typeof parsed.pausedPlannedOpen === 'boolean'
+        ? parsed.pausedPlannedOpen
+        : DEFAULT_DATA_FILTERS.pausedPlannedOpen,
       donePlannedOpen: typeof parsed.donePlannedOpen === 'boolean'
         ? parsed.donePlannedOpen
         : DEFAULT_DATA_FILTERS.donePlannedOpen,
@@ -271,6 +275,7 @@ export function saveDataFilters(filters) {
       ratesOpen: Boolean(filters.ratesOpen),
       rulesOpen: Boolean(filters.rulesOpen),
       archivedAccountsOpen: Boolean(filters.archivedAccountsOpen),
+      pausedPlannedOpen: Boolean(filters.pausedPlannedOpen),
       donePlannedOpen: Boolean(filters.donePlannedOpen),
       pausedRecurringOpen: Boolean(filters.pausedRecurringOpen),
       operationsLimit: filters.operationsLimit ?? 10,

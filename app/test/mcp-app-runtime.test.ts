@@ -497,6 +497,59 @@ describe('createMcpAppTransport', () => {
       expect(modal.destructive).toBe(DESTRUCTIVE_ANNOTATION_TOOLS.has(modal.tool));
     }
   });
+
+  it('forwards active on createPlannedItem/updatePlannedItem and invalidates SWR cache', async () => {
+    const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+    let forecastReads = 0;
+    const client = createMcpRpcClient({
+      cacheTtlMs: 15_000,
+      callServerTool: async (name: string, args: Record<string, unknown>) => {
+        calls.push({ name, args });
+        if (name === 'forecast_get') {
+          forecastReads += 1;
+          return { structuredContent: { seq: forecastReads } };
+        }
+        return { structuredContent: { written: true, resultType: 'complete' } };
+      },
+    });
+    const transport = createMcpAppTransport(client) as Record<string, any>;
+
+    expect(await transport.getForecast()).toEqual({ seq: 1 });
+    expect(await transport.getForecast()).toEqual({ seq: 1 });
+    expect(forecastReads).toBe(1);
+
+    await transport.createPlannedItem({
+      date: '2026-12-01',
+      title: 'Standing desk',
+      amount_minor: -42000,
+      account_id: 1,
+      active: false,
+      unknown_field: 'stripped',
+    });
+    expect(await transport.getForecast()).toEqual({ seq: 2 });
+
+    await transport.updatePlannedItem(9, { active: false, unknown_field: 'stripped' });
+    expect(await transport.getForecast()).toEqual({ seq: 3 });
+
+    const addCall = calls.find((c) => c.name === 'planned_item_add');
+    expect(addCall?.args).toMatchObject({
+      date: '2026-12-01',
+      title: 'Standing desk',
+      amount_minor: -42000,
+      account_id: 1,
+      active: false,
+      auto_confirm: true,
+    });
+    expect(addCall?.args).not.toHaveProperty('unknown_field');
+
+    const updateCall = calls.find((c) => c.name === 'planned_item_update');
+    expect(updateCall?.args).toMatchObject({
+      planned_item_id: 9,
+      active: false,
+      auto_confirm: true,
+    });
+    expect(updateCall?.args).not.toHaveProperty('unknown_field');
+  });
 });
 
 describe('mcp-assets helpers', () => {

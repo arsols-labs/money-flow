@@ -323,6 +323,13 @@
     "payments": {
       "title": "Pagamentos",
       "empty": "Nada agendado",
+      "emptyActive": "Sem pagamentos ativos agendados",
+      "pausedSection": "Em pausa ({{count}})",
+      "pause": "Pausar",
+      "resume": "Retomar",
+      "pauseAria": "Pausar «{{title}}»",
+      "resumeAria": "Retomar «{{title}}»",
+      "toggleError": "Não foi possível atualizar o estado do pagamento",
       "zeroAmount": "Montante zero",
       "income": "Receita",
       "expense": "Despesa",
@@ -519,7 +526,7 @@
       },
       "planned": {
         "title": "Planeado",
-        "description": "Transações futuras únicas com data conhecida e arquivo de concluídas"
+        "description": "Transações futuras únicas com data conhecida, pausa e arquivo de concluídas"
       },
       "recurring": {
         "title": "Recorrente",
@@ -954,7 +961,12 @@
       "emptyPending": "Sem itens planeados pendentes",
       "empty": "Ainda sem itens planeados",
       "add": "Adicionar item planeado",
+      "pausedSection": "Em pausa ({{count}})",
       "completedSection": "Concluídos ({{count}})",
+      "pause": "Pausar",
+      "resume": "Retomar",
+      "pauseAria": "Pausar «{{title}}»",
+      "resumeAria": "Retomar «{{title}}»",
       "titleRequired": "Introduzir um título",
       "dateRequired": "Introduzir uma data",
       "accountRequired": "Selecionar uma conta",
@@ -1294,6 +1306,9 @@
     "PLANNED_ITEM_ALREADY_FULFILLED": "O item planeado já está cumprido por outro facto financeiro",
     "PLANNED_ITEM_ALREADY_DONE_UNLINKED": "O item planeado já está marcado como concluído sem uma ligação disponível",
     "PLANNED_ITEM_LINKED_FACT": "O item planeado está ligado a um facto financeiro independente; reabri-lo antes de alterar: {{fields}}",
+    "PLANNED_ITEM_DONE_CANNOT_PAUSE": "Um item planeado concluído não pode ser pausado",
+    "PLANNED_ITEM_INACTIVE_DONE": "Um item planeado em pausa não pode ser marcado como concluído sem ser retomado primeiro",
+    "PLANNED_ITEM_INACTIVE_FULFILL": "Um item planeado em pausa não pode ser cumprido",
     "PLANNED_CURRENCY_MISMATCH": "Um item planeado só pode ser marcado como concluído quando a sua moeda coincide com a moeda da conta ({{accountCurrency}}); atualmente é {{plannedCurrency}}",
     "TRANSFER_CANNOT_FULFILL_PLANNED": "Uma transferência não pode cumprir um item planeado",
     "OPERATION_NOT_FOUND": "Operação não encontrada",

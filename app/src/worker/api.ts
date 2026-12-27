@@ -6,7 +6,7 @@ import type { Env } from './types';
 import { verifySessionCookie } from './auth';
 import { addDays } from './forecast/dates';
 import { makeConverter } from './forecast/convert';
-import { loadAccounts, loadFlowsAndPayments, loadForecastSettings, loadRates } from './forecast/load';
+import { loadAccounts, loadFlowsAndPayments, loadForecastSettings, loadRates, type ScheduledPayment } from './forecast/load';
 import { buildForecast } from './forecast/build';
 import { nextOccurrence, type RecurringRule } from './forecast/recurrence';
 import {
@@ -951,6 +951,7 @@ interface PlannedItemRow {
   account_id: number;
   category: string | null;
   done: number;
+  active: number;
 }
 
 interface OperationFulfillmentLinkRow {
@@ -980,6 +981,7 @@ function toPlannedItemJson(row: PlannedItemRow, fulfillment?: OperationFulfillme
     account_id: row.account_id,
     category: row.category,
     done: row.done === 1,
+    active: row.active === 1,
     fulfillment: fulfillment
       ? {
           type: fulfillment.fulfillment_type,
@@ -1114,7 +1116,7 @@ function linkLastMaterializedPlannedOperationStatement(db: D1Database) {
 
 apiV2.get('/planned-items', async (c) => {
   const [planned, links] = await c.env.DB.batch<PlannedItemRow & OperationFulfillmentLinkRow>([
-    c.env.DB.prepare('SELECT * FROM planned_items ORDER BY done ASC, date ASC, id ASC'),
+    c.env.DB.prepare('SELECT * FROM planned_items ORDER BY done ASC, active DESC, date ASC, id ASC'),
     c.env.DB.prepare('SELECT * FROM operation_fulfillment_links WHERE planned_item_id IS NOT NULL'),
   ]);
   const byPlanned = new Map<number, OperationFulfillmentLinkRow>();
@@ -1142,6 +1144,10 @@ apiV2.post('/planned-items', async (c) => {
     const currency = body.currency === undefined ? account.currency : await requireConfiguredCurrency(c.env.DB, body.currency);
     const category = normalizeOptionalText(body.category, 'category');
     const done = body.done === undefined ? 0 : normalizeBoolean(body.done, 'done');
+    const active = body.active === undefined ? 1 : normalizeBoolean(body.active, 'active');
+    if (done === 1 && active === 0) {
+      throw new ValidationError('PLANNED_ITEM_DONE_CANNOT_PAUSE');
+    }
 
     if (done === 1) {
       assertPlannedCurrencyMatchesAccount(currency, account.currency);
@@ -1151,8 +1157,8 @@ apiV2.post('/planned-items', async (c) => {
       // id of the planned item just inserted in this same transaction.
       const [inserted] = await c.env.DB.batch<PlannedItemRow>([
         c.env.DB.prepare(
-          `INSERT INTO planned_items (date, title, amount_minor, currency, account_id, category, done, revision)
-           VALUES (?, ?, ?, ?, ?, ?, 1, lower(hex(randomblob(16))))
+          `INSERT INTO planned_items (date, title, amount_minor, currency, account_id, category, done, active, revision)
+           VALUES (?, ?, ?, ?, ?, ?, 1, 1, lower(hex(randomblob(16))))
            RETURNING *`,
         ).bind(date, title, amountMinor, currency, accountId, category),
         insertOperationFromPlannedStatement(
@@ -1167,11 +1173,11 @@ apiV2.post('/planned-items', async (c) => {
     }
 
     const row = await c.env.DB.prepare(
-      `INSERT INTO planned_items (date, title, amount_minor, currency, account_id, category, done, revision)
-       VALUES (?, ?, ?, ?, ?, ?, ?, lower(hex(randomblob(16))))
+      `INSERT INTO planned_items (date, title, amount_minor, currency, account_id, category, done, active, revision)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, lower(hex(randomblob(16))))
        RETURNING *`,
     )
-      .bind(date, title, amountMinor, currency, accountId, category, done)
+      .bind(date, title, amountMinor, currency, accountId, category, done, active)
       .first<PlannedItemRow>();
     return c.json({ planned_item: toPlannedItemJson(row!) }, 201);
   } catch (e) {
@@ -1180,13 +1186,13 @@ apiV2.post('/planned-items', async (c) => {
   }
 });
 
-const PLANNED_PATCH_FIELDS = ['date', 'title', 'amount_minor', 'currency', 'account_id', 'category', 'done'] as const;
+const PLANNED_PATCH_FIELDS = ['date', 'title', 'amount_minor', 'currency', 'account_id', 'category', 'done', 'active'] as const;
 
 const PLANNED_SNAPSHOT_WHERE = `id = ? AND revision IS ? AND date = ? AND title = ? AND amount_minor = ?
-  AND currency = ? AND account_id = ? AND category IS ? AND done = ?`;
+  AND currency = ? AND account_id = ? AND category IS ? AND done = ? AND active = ?`;
 
 function plannedSnapshotBinds(row: PlannedItemRow): unknown[] {
-  return [row.id, row.revision, row.date, row.title, row.amount_minor, row.currency, row.account_id, row.category, row.done];
+  return [row.id, row.revision, row.date, row.title, row.amount_minor, row.currency, row.account_id, row.category, row.done, row.active];
 }
 
 function plannedSnapshotMatches(row: PlannedItemRow, snapshot: unknown): boolean {
@@ -1201,7 +1207,8 @@ function plannedSnapshotMatches(row: PlannedItemRow, snapshot: unknown): boolean
     && value.currency === row.currency
     && value.account_id === row.account_id
     && value.category === row.category
-    && value.done === row.done;
+    && value.done === row.done
+    && value.active === row.active;
 }
 
 apiV2.post('/planned-items/:id/fulfill-existing', async (c) => {
@@ -1244,6 +1251,9 @@ apiV2.post('/planned-items/:id/fulfill-existing', async (c) => {
   if (planned.done === 1) {
     return fail(c, 'PLANNED_ITEM_ALREADY_DONE_UNLINKED', 409);
   }
+  if (planned.active !== 1) {
+    return fail(c, 'PLANNED_ITEM_INACTIVE_FULFILL', 409);
+  }
 
   const operation = await c.env.DB.prepare(`${OPERATION_SELECT} WHERE o.id = ?`)
     .bind(operationId).first<OperationRowWithCurrency>();
@@ -1270,6 +1280,7 @@ apiV2.post('/planned-items/:id/fulfill-existing', async (c) => {
     throw e;
   }
 
+  const snapshotBinds = plannedSnapshotBinds(planned);
   let results: D1Result<PlannedItemRow>[];
   try {
     results = await c.env.DB.batch<PlannedItemRow>([
@@ -1282,7 +1293,7 @@ apiV2.post('/planned-items/:id/fulfill-existing', async (c) => {
          JOIN accounts a ON a.id = o.account_id
          WHERE o.id = ?1
            AND p.revision IS ?3 AND p.date = ?4 AND p.title = ?5 AND p.amount_minor = ?6
-           AND p.currency = ?7 AND p.account_id = ?8 AND p.category IS ?9 AND p.done = ?10
+           AND p.currency = ?7 AND p.account_id = ?8 AND p.category IS ?9 AND p.done = ?10 AND p.active = ?11
            AND o.transfer_id IS NULL
            AND o.account_id = p.account_id
            AND o.amount_minor = p.amount_minor
@@ -1292,16 +1303,16 @@ apiV2.post('/planned-items/:id/fulfill-existing', async (c) => {
            AND (p.category IS NULL OR o.category = p.category)
            AND NOT EXISTS (SELECT 1 FROM operation_fulfillment_links l WHERE l.operation_id = o.id)
            AND NOT EXISTS (SELECT 1 FROM operation_fulfillment_links l WHERE l.planned_item_id = p.id)`,
-      ).bind(operationId, id, ...plannedSnapshotBinds(planned).slice(1)),
+      ).bind(operationId, id, ...snapshotBinds.slice(1)),
       c.env.DB.prepare(
         `UPDATE planned_items SET done = 1
          WHERE ${PLANNED_SNAPSHOT_WHERE}
            AND EXISTS (
              SELECT 1 FROM operation_fulfillment_links
-             WHERE planned_item_id = ?1 AND operation_id = ?10
+             WHERE planned_item_id = ?1 AND operation_id = ?${snapshotBinds.length + 1}
            )
          RETURNING *`,
-      ).bind(...plannedSnapshotBinds(planned), operationId),
+      ).bind(...snapshotBinds, operationId),
     ]);
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
@@ -1370,6 +1381,9 @@ apiV2.patch('/planned-items/:id', async (c) => {
         case 'done':
           value = normalizeBoolean(body.done, 'done');
           break;
+        case 'active':
+          value = normalizeBoolean(body.active, 'active');
+          break;
       }
       updates.set(field, value);
     }
@@ -1414,7 +1428,14 @@ apiV2.patch('/planned-items/:id', async (c) => {
     ...(updates.has('account_id') ? { account_id: updates.get('account_id') as number } : {}),
     ...(updates.has('category') ? { category: updates.get('category') as string | null } : {}),
     ...(updates.has('done') ? { done: updates.get('done') as number } : {}),
+    ...(updates.has('active') ? { active: updates.get('active') as number } : {}),
   };
+  if (next.done === 1 && next.active === 0) {
+    const code = current.done === 1 || (updates.get('done') === 1 && updates.get('active') === 0)
+      ? 'PLANNED_ITEM_DONE_CANNOT_PAUSE'
+      : 'PLANNED_ITEM_INACTIVE_DONE';
+    return fail(c, code, 409);
+  }
   const existingOp = await c.env.DB.prepare('SELECT id FROM operations WHERE planned_item_id = ?')
     .bind(id)
     .first<{ id: number }>();
@@ -1537,7 +1558,7 @@ apiV2.patch('/planned-items/:id', async (c) => {
         c.env.DB.prepare('DELETE FROM operations WHERE planned_item_id = ?').bind(id),
         c.env.DB.prepare(
           `UPDATE planned_items
-           SET date = ?, title = ?, amount_minor = ?, currency = ?, account_id = ?, category = ?, done = ?
+           SET date = ?, title = ?, amount_minor = ?, currency = ?, account_id = ?, category = ?, done = ?, active = ?
            WHERE id = ?`,
         ).bind(
           current.date,
@@ -1547,6 +1568,7 @@ apiV2.patch('/planned-items/:id', async (c) => {
           current.account_id,
           current.category,
           current.done,
+          current.active,
           id,
         ),
       ]);
@@ -4144,7 +4166,7 @@ apiV2.get('/forecast', async (c) => {
   }
   const eligibleIds = new Set(accounts.map((a) => a.id));
   const upcomingLimit = addDays(asOf, UPCOMING_DAYS - 1);
-  const { flows, payments } = await loadFlowsAndPayments(c.env.DB, eligibleIds, asOf, limitDate, upcomingLimit);
+  const { flows, payments, pausedPayments } = await loadFlowsAndPayments(c.env.DB, eligibleIds, asOf, limitDate, upcomingLimit);
 
   const result = buildForecast({
     accounts,
@@ -4169,22 +4191,23 @@ apiV2.get('/forecast', async (c) => {
   });
   const accountById = new Map(accounts.map((a) => [a.id, a]));
   try {
-  const upcoming = payments
-    .map((f) => {
-      const base = toBase(BigInt(f.amount_minor), f.currency, baseCurrency);
-      return {
-        date: f.date,
-        title: f.title,
-        amount_minor: f.amount_minor,
-        currency: f.currency,
-        account_id: f.account_id,
-        account_name: accountById.get(f.account_id)?.name ?? null,
-        kind: f.kind,
-        source_id: f.source_id,
-        occurrence_count: f.occurrence_count,
-        amount_base_minor: base === null ? null : forecastMinor(base, 'amount_base_minor'),
-      };
-    });
+  const formatUpcomingPayment = (f: ScheduledPayment) => {
+    const base = toBase(BigInt(f.amount_minor), f.currency, baseCurrency);
+    return {
+      date: f.date,
+      title: f.title,
+      amount_minor: f.amount_minor,
+      currency: f.currency,
+      account_id: f.account_id,
+      account_name: accountById.get(f.account_id)?.name ?? null,
+      kind: f.kind,
+      source_id: f.source_id,
+      occurrence_count: f.occurrence_count,
+      amount_base_minor: base === null ? null : forecastMinor(base, 'amount_base_minor'),
+    };
+  };
+  const upcoming = payments.map(formatUpcomingPayment);
+  const paused_upcoming = pausedPayments.map(formatUpcomingPayment);
 
   return c.json({
     as_of: result.asOfDate,
@@ -4215,6 +4238,7 @@ apiV2.get('/forecast', async (c) => {
       balance_base_minor: balanceBaseMinor === null ? null : forecastMinor(balanceBaseMinor, 'balance_base_minor'),
     })),
     upcoming,
+    paused_upcoming,
     warnings: result.warnings.map((w) => ({
       dimension: w.dimension,
       dimension_key: w.dimensionKey,

@@ -226,6 +226,8 @@ def planned_candidates(
     for candidate in items:
         if candidate.get("done") is True:
             continue
+        if candidate.get("active") is False or candidate.get("active") == 0:
+            continue
         mandatory = (
             candidate.get("account_id") == account_id
             and norm(candidate.get("currency")) == norm(receipt.get("currency"))

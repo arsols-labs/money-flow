@@ -65,7 +65,7 @@ first if you prefer.
 
 The interactive script (TTY) will:
 
-1. Confirm Node.js 22.13+. If Node is missing or older than 22.13, it prints how to
+1. Confirm Node.js 22.19+. If Node is missing or older than 22.19, it prints how to
    install or upgrade from https://nodejs.org/ and stops (it does not fail
    silently).
 2. If `node_modules` or local Wrangler is missing, ask

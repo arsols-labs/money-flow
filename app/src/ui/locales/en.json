@@ -323,6 +323,13 @@
     "payments": {
       "title": "Payments",
       "empty": "Nothing scheduled",
+      "emptyActive": "No active scheduled payments",
+      "pausedSection": "Paused ({{count}})",
+      "pause": "Pause",
+      "resume": "Resume",
+      "pauseAria": "Pause “{{title}}”",
+      "resumeAria": "Resume “{{title}}”",
+      "toggleError": "Could not update payment status",
       "zeroAmount": "Zero amount",
       "income": "Income",
       "expense": "Expense",
@@ -519,7 +526,7 @@
       },
       "planned": {
         "title": "Planned",
-        "description": "One-off future transactions with a known date and completed archive"
+        "description": "One-off future transactions with a known date, pause, and completed archive"
       },
       "recurring": {
         "title": "Recurring",
@@ -954,7 +961,12 @@
       "emptyPending": "No pending planned items",
       "empty": "No planned items yet",
       "add": "Add planned item",
+      "pausedSection": "Paused ({{count}})",
       "completedSection": "Completed ({{count}})",
+      "pause": "Pause",
+      "resume": "Resume",
+      "pauseAria": "Pause “{{title}}”",
+      "resumeAria": "Resume “{{title}}”",
       "titleRequired": "Enter a title",
       "dateRequired": "Enter a date",
       "accountRequired": "Select an account",
@@ -1294,6 +1306,9 @@
     "PLANNED_ITEM_ALREADY_FULFILLED": "The planned item is already fulfilled by another financial fact",
     "PLANNED_ITEM_ALREADY_DONE_UNLINKED": "The planned item is already marked done without an available link",
     "PLANNED_ITEM_LINKED_FACT": "The planned item is linked to an independent financial fact; reopen it before changing: {{fields}}",
+    "PLANNED_ITEM_DONE_CANNOT_PAUSE": "A completed planned item cannot be paused",
+    "PLANNED_ITEM_INACTIVE_DONE": "A paused planned item cannot be marked done without resuming it first",
+    "PLANNED_ITEM_INACTIVE_FULFILL": "A paused planned item cannot be fulfilled",
     "PLANNED_CURRENCY_MISMATCH": "A planned item can be marked done only when its currency matches the account currency ({{accountCurrency}}); it is currently {{plannedCurrency}}",
     "TRANSFER_CANNOT_FULFILL_PLANNED": "A transfer cannot fulfill a planned item",
     "OPERATION_NOT_FOUND": "Operation not found",

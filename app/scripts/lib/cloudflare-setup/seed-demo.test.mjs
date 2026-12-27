@@ -95,7 +95,8 @@ describe('demo seed SQL', () => {
     assert.ok(currencies.size >= 3, 'expected multiple currencies');
     assert.ok(DEMO_OPERATIONS.length >= 40, 'expected denser operations for analytics');
     assert.ok(DEMO_PLANNED.some((item) => item.done === 1));
-    assert.ok(DEMO_PLANNED.some((item) => item.done === 0));
+    assert.ok(DEMO_PLANNED.some((item) => item.done === 0 && (item.active ?? 1) === 1));
+    assert.ok(DEMO_PLANNED.some((item) => item.done === 0 && item.active === 0 && item.title === 'Standing desk upgrade'));
     assert.ok(DEMO_RECURRING.some((item) => item.frequency === 'monthly'));
     assert.ok(DEMO_RECURRING.some((item) => item.frequency === 'weekly'));
     assert.ok(DEMO_RECURRING.some((item) => item.frequency === 'yearly'));
@@ -221,6 +222,18 @@ describe('demo seed against migrated SQLite', () => {
       assert.equal(
         query(dbPath, "SELECT COUNT(*) FROM planned_items WHERE title = 'Winter boiler service';"),
         '1',
+      );
+      assert.equal(
+        query(dbPath, "SELECT active FROM planned_items WHERE title = 'Standing desk upgrade';"),
+        '0',
+      );
+      assert.equal(
+        query(dbPath, 'SELECT COUNT(*) FROM planned_items WHERE active = 0;'),
+        '1',
+      );
+      assert.equal(
+        query(dbPath, 'SELECT COUNT(*) FROM planned_items WHERE active = 1;'),
+        String(DEMO_PLANNED.length - 1),
       );
       assert.equal(
         query(dbPath, "SELECT COUNT(*) FROM purchase_orders WHERE kind = 'manual';"),

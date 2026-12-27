@@ -168,6 +168,52 @@ class ReceiptPlanTests(unittest.TestCase):
             8,
         )
 
+    def test_paused_planned_items_are_skipped_while_active_open_items_match(self):
+        payload = base_payload()
+        payload["planned_items"] = [
+            {
+                "id": 8,
+                "date": "2026-08-26",
+                "title": "Milk",
+                "amount_minor": -15100,
+                "currency": "RSD",
+                "account_id": 7,
+                "category": "Food",
+                "done": False,
+                "active": False,
+            },
+            {
+                "id": 9,
+                "date": "2026-08-26",
+                "title": "Bread",
+                "amount_minor": -5000,
+                "currency": "RSD",
+                "account_id": 7,
+                "category": "Food",
+                "done": False,
+                "active": 0,
+            },
+            {
+                "id": 10,
+                "date": "2026-08-26",
+                "title": "Milk",
+                "amount_minor": -15100,
+                "currency": "RSD",
+                "account_id": 7,
+                "category": "Food",
+                "done": False,
+                "active": True,
+            },
+        ]
+        result = rp.plan(payload)
+        self.assertTrue(result["safe"], result)
+        self.assertEqual(result["lines"][0]["route"]["type"], "operation_add")
+        self.assertEqual(result["lines"][1]["route"], {
+            "type": "planned_item_update",
+            "planned_item_id": 10,
+            "done": True,
+        })
+
     def test_recurring_quantity_closes_once_and_covers_future_periods(self):
         payload = base_payload()
         payload["receipt"]["total_minor"] = 159000

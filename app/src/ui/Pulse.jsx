@@ -9,8 +9,10 @@ import {
   ComposedChart, Area, Line, XAxis, YAxis, CartesianGrid,
   Tooltip, ResponsiveContainer, ReferenceDot, ReferenceLine,
 } from 'recharts';
-import { AlertTriangle, DatabaseZap, SlidersHorizontal, RotateCcw } from 'lucide-react';
-import { api } from './api';
+import {
+  AlertTriangle, ChevronDown, ChevronRight, DatabaseZap, Pause, Play, SlidersHorizontal, RotateCcw,
+} from 'lucide-react';
+import { api, localizeApiError } from './api';
 import { selectPayments, paymentDateLabel, paymentRefreshDue, paymentColors, paymentDateColor } from './payments';
 import { useRefreshNonce } from './RefreshContext';
 import { loadRuntimeConfig, useRuntimeConfig } from './runtimeConfig';
@@ -516,19 +518,61 @@ function WarningsPanel({ warnings, accounts, baseCurrency, fullWidth = false, fi
   );
 }
 
-export function UpcomingList({ items, baseCurrency, asOf, colors = paymentColors(items) }) {
+function formatUpcomingToggleError(err, t) {
+  if (err?.error) return localizeApiError(err, err.status || 400);
+  if (err?.code && err.code !== 'OPERATION_FAILED') {
+    return localizeApiError(
+      { error: { code: err.code, message: err.message || t('pulse.payments.toggleError'), ...(err.params ? { params: err.params } : {}) } },
+      err.status || 400,
+    );
+  }
+  return err?.message || t('pulse.payments.toggleError');
+}
+
+/**
+ * @param {{
+ *   items: any[],
+ *   baseCurrency: string,
+ *   asOf: string,
+ *   colors?: Map<any, string>,
+ *   onPauseToggle?: ((item: any, nextActive: boolean) => void) | undefined,
+ *   paused?: boolean,
+ *   busyKey?: string | null,
+ *   emptyText?: string | undefined,
+ * }} props
+ */
+export function UpcomingList({
+  items,
+  baseCurrency,
+  asOf,
+  colors = paymentColors(items),
+  onPauseToggle = undefined,
+  paused = false,
+  busyKey = null,
+  emptyText = undefined,
+}) {
   const { t } = useTranslation();
-  if (!items.length) return <div className="empty-state">{t('pulse.payments.empty')}</div>;
+  if (!items.length) return <div className="empty-state">{emptyText || t('pulse.payments.empty')}</div>;
   return (
     <div className="upcoming-list">
       {items.map((it, idx) => {
         const direction = it.amount_minor === 0 ? t('pulse.payments.zeroAmount') : it.amount_minor > 0 ? t('pulse.payments.income') : t('pulse.payments.expense');
-        const overdue = it.date < asOf;
+        const overdue = !paused && it.date < asOf;
         const eq = it.currency !== baseCurrency && Number.isFinite(it.amount_base_minor)
           ? formatMinor(it.amount_base_minor, baseCurrency)
           : null;
+        const isBusy = busyKey === `${it.kind}:${it.source_id}`;
+        const rowClass = [
+          'upcoming-row',
+          overdue ? 'upcoming-row--overdue' : '',
+          onPauseToggle ? 'upcoming-row--interactive' : '',
+          paused ? 'upcoming-row--paused' : '',
+        ].filter(Boolean).join(' ');
+        const rowStyle = paused
+          ? undefined
+          : { '--payment-color': colors.get(it), '--payment-date-color': paymentDateColor(it.date, asOf) };
         return (
-          <div key={`${it.kind}-${it.source_id}-${idx}`} className={`upcoming-row${overdue ? ' upcoming-row--overdue' : ''}`} style={{ '--payment-color': colors.get(it), '--payment-date-color': paymentDateColor(it.date, asOf) }}>
+          <div key={`${it.kind}-${it.source_id}-${idx}`} className={rowClass} style={rowStyle}>
             <div className="upcoming-date">{paymentDateLabel(it, asOf)}</div>
             <div className="upcoming-desc">
               {it.title}
@@ -544,6 +588,19 @@ export function UpcomingList({ items, baseCurrency, asOf, colors = paymentColors
               {eq && <span className="upcoming-eq">≈ {eq}</span>}
               {it.currency !== baseCurrency && !Number.isFinite(it.amount_base_minor) && <span className="upcoming-eq">{t('pulse.payments.noRate', { from: it.currency, to: baseCurrency })}</span>}
             </div>
+            {onPauseToggle && (
+              <button
+                type="button"
+                className="icon-btn icon-btn--toggle"
+                data-upcoming-toggle={`${it.kind}:${it.source_id}`}
+                onClick={() => onPauseToggle(it, paused)}
+                disabled={isBusy}
+                aria-label={paused ? t('pulse.payments.resumeAria', { title: it.title }) : t('pulse.payments.pauseAria', { title: it.title })}
+                title={paused ? t('pulse.payments.resume') : t('pulse.payments.pause')}
+              >
+                {paused ? <Play size={14} /> : <Pause size={14} />}
+              </button>
+            )}
           </div>
         );
       })}
@@ -554,6 +611,7 @@ export function UpcomingList({ items, baseCurrency, asOf, colors = paymentColors
 /**
  * @param {{
  *   items: any[],
+ *   pausedItems?: any[],
  *   baseCurrency: string,
  *   asOf: string,
  *   range?: string,
@@ -562,10 +620,16 @@ export function UpcomingList({ items, baseCurrency, asOf, colors = paymentColors
  *   onFilterChange?: ((filter: string) => void) | undefined,
  *   open?: boolean,
  *   onToggle?: ((open: boolean) => void) | undefined,
+ *   pausedOpen?: boolean,
+ *   onTogglePausedOpen?: ((open: boolean) => void) | undefined,
+ *   onPauseToggle?: ((item: any, nextActive: boolean) => void) | undefined,
+ *   busyKey?: string | null,
+ *   actionError?: string | null,
  * }} props
  */
 export function UpcomingSection({
   items,
+  pausedItems = [],
   baseCurrency,
   asOf,
   range = 'month',
@@ -574,15 +638,25 @@ export function UpcomingSection({
   onFilterChange = undefined,
   open = true,
   onToggle = undefined,
+  pausedOpen = false,
+  onTogglePausedOpen = undefined,
+  onPauseToggle = undefined,
+  busyKey = null,
+  actionError = null,
 }) {
   const { t } = useTranslation();
   const colors = useMemo(() => paymentColors(items), [items]);
   const [internalFilter, setInternalFilter] = useState('all');
   const [internalRange, setInternalRange] = useState('month');
+  const [internalPausedOpen, setInternalPausedOpen] = useState(Boolean(pausedOpen));
   const actualFilter = onFilterChange ? filter : internalFilter;
   const actualRange = onRangeChange ? range : internalRange;
+  const actualPausedOpen = onTogglePausedOpen ? Boolean(pausedOpen) : internalPausedOpen;
   const handleFilterChange = onFilterChange || setInternalFilter;
   const handleRangeChange = onRangeChange || setInternalRange;
+  const handlePausedOpenToggle = onTogglePausedOpen
+    ? () => onTogglePausedOpen(!actualPausedOpen)
+    : () => setInternalPausedOpen((v) => !v);
 
   const [pageSize, setPageSize] = useState('5');
   const [visibleCount, setVisibleCount] = useState(5);
@@ -592,10 +666,15 @@ export function UpcomingSection({
     () => selectPayments(items, asOf, actualRange, actualFilter),
     [items, asOf, actualFilter, actualRange],
   );
+  const pausedFiltered = useMemo(
+    () => selectPayments(pausedItems, asOf, actualRange, actualFilter),
+    [pausedItems, asOf, actualFilter, actualRange],
+  );
   const visible = pageSize === 'all' ? filtered : filtered.slice(0, visibleCount);
   const hidden = filtered.length - visible.length;
   const isScrollable = visible.length > 5;
   const canCollapse = visible.length > 5 && filtered.length > 5;
+  const emptyText = pausedFiltered.length > 0 ? t('pulse.payments.emptyActive') : t('pulse.payments.empty');
 
   const changePageSize = (nextSize) => {
     setPageSize(nextSize);
@@ -637,6 +716,7 @@ export function UpcomingSection({
         </div>
       )}
     >
+      {actionError && <div className="data-error upcoming-action-error" role="alert">{actionError}</div>}
       <div className="pulse-list-toolbar">
         <div className="pulse-list-control">
           <span className="pulse-list-control-label">{t('filter.type')}</span>
@@ -687,7 +767,15 @@ export function UpcomingSection({
         tabIndex={isScrollable ? 0 : undefined}
         aria-label={isScrollable ? t('pulse.payments.title') : undefined}
       >
-        <UpcomingList items={visible} baseCurrency={baseCurrency} asOf={asOf} colors={colors} />
+        <UpcomingList
+          items={visible}
+          baseCurrency={baseCurrency}
+          asOf={asOf}
+          colors={colors}
+          onPauseToggle={onPauseToggle}
+          busyKey={busyKey}
+          emptyText={emptyText}
+        />
       </div>
       {((hidden > 0 && pageSize !== 'all') || canCollapse) && (
         <div className="bounded-list-footer">
@@ -712,6 +800,29 @@ export function UpcomingSection({
             >
               {t('common.collapseTo', { limit: 5 })}
             </button>
+          )}
+        </div>
+      )}
+      {pausedFiltered.length > 0 && (
+        <div className="data-archive upcoming-paused-archive">
+          <button
+            type="button"
+            className="data-archive-toggle"
+            aria-expanded={actualPausedOpen}
+            onClick={handlePausedOpenToggle}
+          >
+            {actualPausedOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+            {t('pulse.payments.pausedSection', { count: pausedFiltered.length })}
+          </button>
+          {actualPausedOpen && (
+            <UpcomingList
+              items={pausedFiltered}
+              baseCurrency={baseCurrency}
+              asOf={asOf}
+              paused
+              onPauseToggle={onPauseToggle}
+              busyKey={busyKey}
+            />
           )}
         </div>
       )}
@@ -998,7 +1109,13 @@ function LowestBalanceCard({ lowest, baseCurrency, thresholdMinor, big = false, 
   );
 }
 
-export default function Pulse({ isCustomizing: externalCustomizing = false, onCustomizingChange }) {
+/**
+ * @param {{
+ *   isCustomizing?: boolean,
+ *   onCustomizingChange?: ((next: boolean) => void) | undefined,
+ * }} [props]
+ */
+export default function Pulse({ isCustomizing: externalCustomizing = false, onCustomizingChange = undefined } = {}) {
   const { t } = useTranslation();
   const refreshNonce = useRefreshNonce();
   const runtimeConfig = useRuntimeConfig();
@@ -1009,7 +1126,12 @@ export default function Pulse({ isCustomizing: externalCustomizing = false, onCu
   const [pulseFilters, setPulseFilters] = useState(loadPulseFilters);
   const [internalCustomizing, setInternalCustomizing] = useState(false);
   const [dashboardConfig, setDashboardConfig] = useState(loadDashboardConfig);
+  const [upcomingBusyKey, setUpcomingBusyKey] = useState(null);
+  const [upcomingToggleError, setUpcomingToggleError] = useState(null);
   const lastDayRefresh = useRef(null);
+  const upcomingChainRef = useRef(Promise.resolve());
+  const upcomingPendingKeysRef = useRef(new Set());
+  const forecastSeqRef = useRef(0);
 
   const isCustomizing = onCustomizingChange ? externalCustomizing : internalCustomizing;
   const setIsCustomizing = onCustomizingChange || setInternalCustomizing;
@@ -1032,15 +1154,69 @@ export default function Pulse({ isCustomizing: externalCustomizing = false, onCu
     });
   }, []);
 
+  const serializeUpcoming = useCallback((fn) => {
+    const next = upcomingChainRef.current.then(fn, fn);
+    upcomingChainRef.current = next.catch(() => {});
+    return next;
+  }, []);
+
+  const reloadForecastQuiet = useCallback(async () => {
+    const seq = ++forecastSeqRef.current;
+    const forecastRes = await api.getForecast();
+    if (seq !== forecastSeqRef.current) return;
+    setForecast(forecastRes);
+  }, []);
+
+  const handleUpcomingPauseToggle = useCallback((item, nextActive) => {
+    const key = `${item.kind}:${item.source_id}`;
+    if (upcomingPendingKeysRef.current.has(key)) return undefined;
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const restoreFocus = activeEl instanceof HTMLElement && activeEl.dataset.upcomingToggle === key;
+    upcomingPendingKeysRef.current.add(key);
+    setUpcomingBusyKey(key);
+    setUpcomingToggleError(null);
+    return serializeUpcoming(async () => {
+      setUpcomingBusyKey(key);
+      try {
+        if (item.kind === 'planned') {
+          await api.updatePlannedItem(item.source_id, { active: nextActive });
+        } else {
+          await api.updateRecurringItem(item.source_id, { active: nextActive });
+        }
+        await reloadForecastQuiet();
+        if (nextActive === false) {
+          updatePulseFilter('pausedUpcomingOpen', true);
+        }
+        if (restoreFocus && typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => {
+            const movedToggle = document.querySelector(`[data-upcoming-toggle="${key}"]`);
+            if (movedToggle instanceof HTMLElement) {
+              movedToggle.focus({ preventScroll: true });
+            }
+          });
+        }
+      } catch (err) {
+        setUpcomingToggleError(formatUpcomingToggleError(err, t));
+      } finally {
+        upcomingPendingKeysRef.current.delete(key);
+        setUpcomingBusyKey((cur) => (cur === key ? null : cur));
+      }
+    });
+  }, [serializeUpcoming, reloadForecastQuiet, updatePulseFilter, t]);
+
   const load = useCallback(async () => {
+    const seq = ++forecastSeqRef.current;
     setStatus('loading');
     setLoadError(null);
+    setUpcomingToggleError(null);
     try {
       const [forecastRes, fxRes] = await Promise.all([api.getForecast(), api.listFxRates()]);
+      if (seq !== forecastSeqRef.current) return;
       setForecast(forecastRes);
       setFxRates(fxRes.rates || []);
       setStatus('ready');
     } catch (err) {
+      if (seq !== forecastSeqRef.current) return;
       setLoadError(err.message || t('pulse.error.loadForecast'));
       setStatus('error');
     }
@@ -1155,6 +1331,9 @@ export default function Pulse({ isCustomizing: externalCustomizing = false, onCu
         onUpdateFilter={updatePulseFilter}
         onOpenSettings={() => setIsCustomizing(true)}
         onResetConfig={handleResetConfig}
+        onUpcomingPauseToggle={handleUpcomingPauseToggle}
+        upcomingBusyKey={upcomingBusyKey}
+        upcomingToggleError={upcomingToggleError}
       />
       <DashboardSettingsModal
         open={isCustomizing}
@@ -1179,6 +1358,9 @@ export default function Pulse({ isCustomizing: externalCustomizing = false, onCu
  *   onUpdateFilter?: (key: string, val: any) => void,
  *   onOpenSettings?: (() => void) | undefined,
  *   onResetConfig?: (() => void) | undefined,
+ *   onUpcomingPauseToggle?: ((item: any, nextActive: boolean) => void) | undefined,
+ *   upcomingBusyKey?: string | null,
+ *   upcomingToggleError?: string | null,
  * }} props
  */
 export function PulseDashboard({
@@ -1192,6 +1374,9 @@ export function PulseDashboard({
   onUpdateFilter = undefined,
   onOpenSettings = undefined,
   onResetConfig = undefined,
+  onUpcomingPauseToggle = undefined,
+  upcomingBusyKey = null,
+  upcomingToggleError = null,
 }) {
   const { t } = useTranslation();
   const { base_currency: baseCurrency } = forecast;
@@ -1347,6 +1532,7 @@ export function PulseDashboard({
           <div key="upcoming" className={`pulse-block pulse-block--upcoming pulse-block--col-${column}`} style={orderStyle}>
             <UpcomingSection
               items={forecast.upcoming}
+              pausedItems={forecast.paused_upcoming || []}
               baseCurrency={baseCurrency}
               asOf={forecast.as_of}
               range={currentFilters.upcomingRange}
@@ -1355,6 +1541,11 @@ export function PulseDashboard({
               onFilterChange={(f) => handleFilterChange('upcomingFilter', f)}
               open={currentFilters.upcomingOpen ?? true}
               onToggle={(nextOpen) => handleFilterChange('upcomingOpen', nextOpen)}
+              pausedOpen={currentFilters.pausedUpcomingOpen ?? false}
+              onTogglePausedOpen={(next) => handleFilterChange('pausedUpcomingOpen', next)}
+              onPauseToggle={onUpcomingPauseToggle}
+              busyKey={upcomingBusyKey}
+              actionError={upcomingToggleError}
             />
           </div>
         );

@@ -101,6 +101,15 @@ interface PlannedFlowRow {
   account_id: number;
 }
 
+interface PausedRecurringFlowRow {
+  id: number;
+  title: string;
+  amount_minor: number;
+  currency: string;
+  account_id: number;
+  next_due_date: string;
+}
+
 interface RecurringFlowRow {
   id: number;
   title: string;
@@ -135,9 +144,10 @@ export async function loadFlowsAndPayments(
   asOfDate: string,
   limitDate: string,
   paymentLimit: string,
-): Promise<{ flows: ForecastFlow[]; payments: ScheduledPayment[] }> {
+): Promise<{ flows: ForecastFlow[]; payments: ScheduledPayment[]; pausedPayments: ScheduledPayment[] }> {
   const flows: ForecastFlow[] = [];
   const payments: ScheduledPayment[] = [];
+  const pausedPayments: ScheduledPayment[] = [];
   const nearestDay = addDays(asOfDate, 1);
   const sourceLimit = limitDate > paymentLimit ? limitDate : paymentLimit;
 
@@ -145,7 +155,7 @@ export async function loadFlowsAndPayments(
     .prepare(
       `SELECT id, date, title, amount_minor, currency, account_id
        FROM planned_items
-       WHERE done = 0 AND date <= ?1`,
+       WHERE done = 0 AND active = 1 AND date <= ?1`,
     )
     .bind(sourceLimit)
     .all<PlannedFlowRow>();
@@ -162,6 +172,28 @@ export async function loadFlowsAndPayments(
     };
     if (p.date > asOfDate && p.date <= limitDate) flows.push(flow);
     if (p.date <= paymentLimit) payments.push({ ...flow, occurrence_count: 1 });
+  }
+
+  const { results: pausedPlanned } = await db
+    .prepare(
+      `SELECT id, date, title, amount_minor, currency, account_id
+       FROM planned_items
+       WHERE done = 0 AND active = 0 AND date <= ?1`,
+    )
+    .bind(paymentLimit)
+    .all<PlannedFlowRow>();
+  for (const p of pausedPlanned) {
+    if (!eligibleAccountIds.has(p.account_id)) continue;
+    pausedPayments.push({
+      account_id: p.account_id,
+      date: p.date,
+      amount_minor: p.amount_minor,
+      currency: p.currency,
+      title: p.title,
+      kind: 'planned',
+      source_id: p.id,
+      occurrence_count: 1,
+    });
   }
 
   const { results: recurring } = await db
@@ -239,6 +271,33 @@ export async function loadFlowsAndPayments(
     }
   }
 
+  const { results: pausedRecurring } = await db
+    .prepare(
+      `SELECT r.id, r.title, r.amount_minor, r.currency, r.account_id, r.next_due_date
+       FROM recurring_items r
+       WHERE r.active = 0
+         AND r.next_due_date <= ?1
+         AND NOT EXISTS (
+           SELECT 1 FROM recurring_period_fulfillments f
+           WHERE f.recurring_item_id = r.id AND f.period_due_date = r.next_due_date
+         )`,
+    )
+    .bind(paymentLimit)
+    .all<PausedRecurringFlowRow>();
+  for (const r of pausedRecurring) {
+    if (!eligibleAccountIds.has(r.account_id)) continue;
+    pausedPayments.push({
+      account_id: r.account_id,
+      date: r.next_due_date,
+      amount_minor: r.amount_minor,
+      currency: r.currency,
+      title: r.title,
+      kind: 'recurring',
+      source_id: r.id,
+      occurrence_count: 1,
+    });
+  }
+
   // Deterministic order: date, then kind (alphabetically 'planned' <
   // 'recurring'), then source id — otherwise the order within one date would
   // depend on the D1 response order, which nothing guarantees.
@@ -249,5 +308,6 @@ export async function loadFlowsAndPayments(
   };
   flows.sort(compare);
   payments.sort(compare);
-  return { flows, payments };
+  pausedPayments.sort(compare);
+  return { flows, payments, pausedPayments };
 }
