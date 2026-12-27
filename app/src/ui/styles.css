@@ -488,6 +488,9 @@ html[data-theme="light"] {
 }
 .icon-btn:hover { background: var(--bg-hover); color: var(--danger); }
 .icon-btn--danger { color: var(--danger); }
+.icon-btn--toggle:hover { background: var(--bg-hover); color: var(--text); }
+.icon-btn--toggle:disabled,
+.icon-btn--toggle:disabled:hover { background: none; color: var(--text-faint); opacity: 0.6; cursor: default; }
 
 .data-row-quick {
   display: flex; gap: 2px; margin-top: 4px; justify-content: flex-end;
@@ -1090,14 +1093,18 @@ html[data-theme="light"] {
 .chart-legend .dot { width: 7px; height: 7px; }
 
 .upcoming-list { display: flex; flex-direction: column; }
-.upcoming-row { display: grid; grid-template-columns: 52px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 9px 8px; border-inline-start: 3px solid var(--payment-date-color); border-bottom: 1px solid var(--grid); font-size: 13px; }
+.upcoming-row { display: grid; grid-template-columns: 52px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 9px 8px; border-inline-start: 3px solid var(--payment-date-color); border-bottom: 1px solid var(--grid); font-size: 13px; min-width: 0; }
+.upcoming-row--interactive { grid-template-columns: 52px minmax(0, 1fr) auto auto; }
+.upcoming-row--paused { --text: var(--text-muted); --payment-color: var(--text-muted); --payment-date-color: var(--border); }
 .upcoming-row--overdue { background: color-mix(in srgb, var(--danger) 2%, transparent); }
 .upcoming-row:last-child { border-bottom: none; }
 .upcoming-date { font-family: var(--font-mono); color: var(--text-muted); font-size: 12px; }
-.upcoming-desc { color: var(--text); overflow-wrap: anywhere; }
+.upcoming-desc { color: var(--text); min-width: 0; overflow-wrap: anywhere; }
 .upcoming-account { font-size: 11px; color: var(--text-faint); margin-top: 1px; }
 .upcoming-amount { color: var(--payment-color); font-family: var(--font-mono); font-weight: 500; text-align: right; display: flex; flex-direction: column; }
 .upcoming-eq { font-size: 10px; color: var(--text-faint); font-weight: 400; }
+.upcoming-paused-archive { margin-top: 10px; }
+.upcoming-action-error { margin-bottom: 10px; }
 .is-income { color: var(--safe); }
 .is-expense { color: var(--text); }
 
@@ -2213,6 +2220,7 @@ html[data-theme="light"] .statement-mapping select {
 @media (max-width: 599.98px) {
   .container { gap: 12px; }
   .data-row-top { flex-wrap: wrap; }
+  .upcoming-row--interactive { gap: 8px; padding: 9px 6px; }
   .inline-editable-input { width: 90px; }
   .account-cards { grid-template-columns: 1fr; }
   /* On mobile the metrics grid keeps 2 columns for paired indicators
@@ -2392,7 +2400,7 @@ html[data-theme="light"] .statement-mapping select {
 .receipt-date { font-family: var(--font-mono); font-size: 12px; color: var(--text-muted); display: flex; flex-direction: column; }
 .receipt-time { font-size: 10px; color: var(--text-faint); }
 .receipt-merchant { font-size: 13px; display: flex; flex-direction: column; min-width: 0; }
-.receipt-meta { font-size: 11px; color: var(--text-faint); }
+.receipt-meta { font-size: 11px; color: var(--text-faint); overflow-wrap: anywhere; }
 .receipt-total { font-family: var(--font-mono); font-size: 13px; font-weight: 600; text-align: right; display: flex; flex-direction: column; }
 .receipt-usd { font-size: 10px; color: var(--text-faint); font-weight: 400; }
 .receipt-lines { border-top: 1px solid var(--grid); padding: 6px 12px 10px; background: rgba(0, 0, 0, 0.1); }

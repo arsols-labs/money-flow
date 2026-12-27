@@ -377,14 +377,8 @@ describe('POST /api/v2/fx-rates/refresh & scheduled() execution', () => {
     const { buildFxAutoUpdateState, enforceFxRefreshCooldown, refreshFxRatesFromProvider } = await import(
       '../src/worker/fx-auto-update'
     );
-    const sidA = 'demo-session-a';
-    const sidB = 'demo-session-b';
-    await Promise.all([
-      typedEnv.KV.delete(`fx_refresh:demo:${sidA}:meta`),
-      typedEnv.KV.delete(`fx_refresh:demo:${sidA}:cooldown`),
-      typedEnv.KV.delete(`fx_refresh:demo:${sidB}:meta`),
-      typedEnv.KV.delete(`fx_refresh:demo:${sidB}:cooldown`),
-    ]);
+    const sidA = crypto.randomUUID();
+    const sidB = crypto.randomUUID();
 
     expect(DEMO_SESSION_COOKIE).toBe('mf_demo_sid');
     expect(await enforceFxRefreshCooldown(typedEnv.KV, sidA)).toEqual({ allowed: true });
@@ -400,6 +394,14 @@ describe('POST /api/v2/fx-rates/refresh & scheduled() execution', () => {
     const stateB = await buildFxAutoUpdateState(env.DB, typedEnv.KV, sidB);
     expect(stateA.last_status).toBe('ok');
     expect(stateB.last_status).toBeNull();
+
+    const { keys } = await typedEnv.KV.list({ prefix: 'fx_refresh:demo:' });
+    expect(keys).toHaveLength(3);
+    for (const { name } of keys) {
+      expect(name).toMatch(/^fx_refresh:demo:[0-9a-f]{64}:(meta|cooldown)$/);
+      expect(name).not.toContain(sidA);
+      expect(name).not.toContain(sidB);
+    }
   });
 });
 

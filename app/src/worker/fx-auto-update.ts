@@ -15,8 +15,6 @@ export const FX_CRON_SCHEDULE_UTC = '02:00';
 export const FX_REFRESH_COOLDOWN_SECONDS = 60;
 export const FX_FETCH_TIMEOUT_MS = 10_000;
 
-const FX_META_KV_KEY = 'fx_refresh:meta';
-const FX_COOLDOWN_KV_KEY = 'fx_refresh:cooldown';
 const MAX_RATE_E9 = BigInt(Number.MAX_SAFE_INTEGER);
 const POSITIVE_DECIMAL_OR_SCI_RE = /^(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/;
 
@@ -102,12 +100,12 @@ export function formatRateE9(rateE9: number): string {
   return fracPart ? `${intPart}.${fracPart}` : intPart;
 }
 
-function metaKvKey(demoScopeKey?: string | null): string {
-  return demoScopeKey ? `fx_refresh:demo:${demoScopeKey}:meta` : FX_META_KV_KEY;
-}
-
-function cooldownKvKey(demoScopeKey?: string | null): string {
-  return demoScopeKey ? `fx_refresh:demo:${demoScopeKey}:cooldown` : FX_COOLDOWN_KV_KEY;
+async function fxKvKey(kind: 'meta' | 'cooldown', demoScopeKey?: string | null): Promise<string> {
+  if (!demoScopeKey) return `fx_refresh:${kind}`;
+  // KV keys appear in traces. The demo cookie alone grants access to its ledger.
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(demoScopeKey));
+  const scope = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+  return `fx_refresh:demo:${scope}:${kind}`;
 }
 
 /**
@@ -192,7 +190,7 @@ export async function readFxRefreshMeta(
   const empty: FxRefreshMeta = { last_run_at: null, last_status: null, last_error: null, last_trigger: null };
   if (!kv || typeof kv.get !== 'function') return empty;
   try {
-    const raw = await kv.get<Partial<FxRefreshMeta>>(metaKvKey(demoScopeKey), 'json');
+    const raw = await kv.get<Partial<FxRefreshMeta>>(await fxKvKey('meta', demoScopeKey), 'json');
     if (!raw || typeof raw !== 'object') return empty;
     return {
       last_run_at: typeof raw.last_run_at === 'string' ? raw.last_run_at : null,
@@ -219,7 +217,7 @@ async function writeFxRefreshMeta(
   if (!kv || typeof kv.put !== 'function') return;
   try {
     const options = demoScopeKey ? { expirationTtl: DEMO_SESSION_TTL_SECONDS } : undefined;
-    await kv.put(metaKvKey(demoScopeKey), JSON.stringify(meta), options);
+    await kv.put(await fxKvKey('meta', demoScopeKey), JSON.stringify(meta), options);
   } catch {
     // Metadata persistence is best-effort and must not fail the refresh operation.
   }
@@ -259,7 +257,7 @@ export async function enforceFxRefreshCooldown(
   if (!kv || typeof kv.get !== 'function' || typeof kv.put !== 'function') {
     return { allowed: true };
   }
-  const key = cooldownKvKey(demoScopeKey);
+  const key = await fxKvKey('cooldown', demoScopeKey);
   const existing = await kv.get<{ expires_at_ms?: number }>(key, 'json').catch(() => null);
   const expiresAtMs = typeof existing?.expires_at_ms === 'number' ? existing.expires_at_ms : 0;
   if (expiresAtMs > nowMs) {

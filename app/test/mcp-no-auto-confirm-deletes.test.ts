@@ -171,6 +171,14 @@ describe('MCP delete tools and data_reset refuse auto_confirm', () => {
     const done = await confirm('planned_item_delete', { planned_item_id: planned!.id, idempotency_key: 'plan-del-mrtr' });
     expect(done.result.structuredContent.success).toBe(true);
     expect(await count('SELECT COUNT(*) AS n FROM planned_items WHERE id = ?', planned!.id)).toBe(0);
+
+    const paused = await env.DB.prepare(
+      `INSERT INTO planned_items (date, title, amount_minor, currency, account_id, category, done, active)
+       VALUES ('2026-10-25', 'Paused Rent', -5000, 'EUR', ?, 'Home', 0, 0) RETURNING id`,
+    ).bind(accountId).first<{ id: number }>();
+    const pausedDone = await confirm('planned_item_delete', { planned_item_id: paused!.id, idempotency_key: 'plan-paused-del-mrtr' });
+    expect(pausedDone.result.structuredContent.success).toBe(true);
+    expect(await count('SELECT COUNT(*) AS n FROM planned_items WHERE id = ?', paused!.id)).toBe(0);
   });
 
   it('recurring_item_delete rejects auto_confirm and still deletes through MRTR', async () => {

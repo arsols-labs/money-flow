@@ -171,8 +171,9 @@ describe('AnalyticsReceiptList provider order grouping and inline rename', () =>
     expect(kindEl).toHaveTextContent('Receipt group');
 
     const totalEl = card.querySelector('.receipt-total') as HTMLElement;
-    expect(totalEl).toHaveTextContent('-RSD 3,858.90');
-    expect(totalEl.querySelector('.receipt-usd')).toHaveTextContent('≈ -$35.83');
+    expect(totalEl).toHaveTextContent('RSD 3,858.90');
+    expect(totalEl).not.toHaveTextContent('-');
+    expect(totalEl.querySelector('.receipt-usd')).toHaveTextContent('≈ $35.83');
 
     // Member receipts are nested inside the collapsed order card, not duplicated loose
     expect(document.querySelectorAll('.receipt')).toHaveLength(3);
@@ -185,6 +186,8 @@ describe('AnalyticsReceiptList provider order grouping and inline rename', () =>
 
     const nestedButtons = card.querySelectorAll('.order-card-body .receipt-head');
     expect(nestedButtons).toHaveLength(2);
+    expect(nestedButtons[0]).toHaveTextContent('PFR PERSU-PFR-9');
+    expect(nestedButtons[1]).not.toHaveTextContent('PFR');
     await user.click(nestedButtons[0]!);
     await user.click(nestedButtons[1]!);
     expect(screen.getByText('Groceries')).toBeInTheDocument();
@@ -200,5 +203,105 @@ describe('AnalyticsReceiptList provider order grouping and inline rename', () =>
     await waitFor(() => {
       expect(onRenameOrder).toHaveBeenCalledWith(9, 'Weekly PerSu Delivery');
     });
+  });
+
+  it('splits a same-store same-day 2-PFR manual group in Analytics with unsigned totals, distinct PFR labels, and interactive item toggles', async () => {
+    const user = userEvent.setup();
+    const visitReceipt = {
+      id: 'manual_2026-12-03_1_Boutique',
+      date: '2026-12-03',
+      store: 'Boutique',
+      merchant: 'Boutique',
+      account_name: 'RSD Card',
+      account_currency: 'RSD',
+      receipt_total_minor: 342100,
+      receipt_total_base_minor: 3154,
+      positions_count: 5,
+      lines: [
+        { id: 501, item: 'Bag', category: 'Clothes', subcategory: null, amount_minor: -2500, kind: 'expense', converted_minor: 23, comment: null, receipt_url: null },
+        { id: 502, item: 'Socks 18', category: 'Clothes', subcategory: null, amount_minor: -39900, kind: 'expense', converted_minor: 368, comment: null, receipt_url: null },
+        { id: 503, item: 'Socks 22', category: 'Clothes', subcategory: null, amount_minor: -39900, kind: 'expense', converted_minor: 368, comment: null, receipt_url: null },
+        { id: 504, item: 'Blanket', category: 'Clothes', subcategory: null, amount_minor: -159900, kind: 'expense', converted_minor: 1474, comment: null, receipt_url: null },
+        { id: 505, item: 'Hoodie set', category: 'Clothes', subcategory: null, amount_minor: -99900, kind: 'expense', converted_minor: 921, comment: null, receipt_url: null },
+      ],
+    };
+    const manualGroup = {
+      id: 22,
+      kind: 'manual',
+      name: 'Boutique',
+      place: 'Boutique',
+      date: '2026-12-03',
+      number: 22,
+      receipts: [
+        {
+          receipt_key: 'pfr:PFR-A',
+          resolution: 'resolved',
+          operation_ids: [501, 502, 503, 504],
+          fiscal_receipt_id: 'PFR-A',
+          date: '2026-12-03',
+          store: 'Boutique',
+          currency: 'RSD',
+          posted_minor: -242200,
+          base_minor: -2233,
+        },
+        {
+          receipt_key: 'pfr:PFR-B',
+          resolution: 'resolved',
+          operation_ids: [505],
+          fiscal_receipt_id: 'PFR-B',
+          date: '2026-12-03',
+          store: 'Boutique',
+          currency: 'RSD',
+          posted_minor: -99900,
+          base_minor: -921,
+        },
+      ],
+      subtotals: [{ currency: 'RSD', posted_minor: -342100, document_minor: null, document_known: false }],
+      base_currency: 'USD',
+      total_minor: -342100,
+      total_currency: 'RSD',
+      missing_rates: [],
+      incomplete: false,
+      multi_currency: false,
+    };
+
+    render(
+      <AnalyticsReceiptList
+        receipts={[visitReceipt]}
+        receiptGroups={[manualGroup]}
+        purchaseOrders={[]}
+        baseCurrency="USD"
+      />,
+    );
+
+    const toggle = screen.getByRole('button', { name: /Boutique/ });
+    const card = toggle.closest('.order-card') as HTMLElement;
+    expect(card).toHaveAttribute('data-group-kind', 'manual');
+
+    const headerTotal = card.querySelector('.receipt-total') as HTMLElement;
+    expect(headerTotal).toHaveTextContent('RSD 3,421.00');
+    expect(headerTotal).not.toHaveTextContent('-');
+    expect(headerTotal.querySelector('.receipt-usd')).toHaveTextContent('≈ $31.54');
+
+    await user.click(toggle);
+    const nestedButtons = card.querySelectorAll('.order-card-body .receipt-head');
+    expect(nestedButtons).toHaveLength(2);
+    expect(nestedButtons[0]).toHaveTextContent('4 items');
+    expect(nestedButtons[0]).toHaveTextContent('PFR PFR-A');
+    const nestedTotal0 = nestedButtons[0]!.querySelector('.receipt-total') as HTMLElement;
+    expect(nestedTotal0).toHaveTextContent('RSD 2,422.00');
+    expect(nestedTotal0).not.toHaveTextContent('-');
+    expect(nestedButtons[1]).toHaveTextContent('1 item');
+    expect(nestedButtons[1]).toHaveTextContent('PFR PFR-B');
+    const nestedTotal1 = nestedButtons[1]!.querySelector('.receipt-total') as HTMLElement;
+    expect(nestedTotal1).toHaveTextContent('RSD 999.00');
+    expect(nestedTotal1).not.toHaveTextContent('-');
+
+    await user.click(nestedButtons[0]!);
+    expect(screen.getByText('Blanket')).toBeInTheDocument();
+    expect(screen.queryByText('Hoodie set')).not.toBeInTheDocument();
+
+    await user.click(nestedButtons[1]!);
+    expect(screen.getByText('Hoodie set')).toBeInTheDocument();
   });
 });

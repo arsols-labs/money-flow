@@ -323,6 +323,13 @@
     "payments": {
       "title": "Paiements",
       "empty": "Rien de prévu",
+      "emptyActive": "Aucun paiement actif planifié",
+      "pausedSection": "En pause ({{count}})",
+      "pause": "Pause",
+      "resume": "Reprendre",
+      "pauseAria": "Mettre en pause «{{title}}»",
+      "resumeAria": "Reprendre «{{title}}»",
+      "toggleError": "Impossible de mettre à jour le statut du paiement",
       "zeroAmount": "Montant nul",
       "income": "Revenu",
       "expense": "Dépense",
@@ -519,7 +526,7 @@
       },
       "planned": {
         "title": "Planifié",
-        "description": "Opérations ponctuelles futures avec date connue et archive des réalisées"
+        "description": "Opérations ponctuelles futures avec date connue, mise en pause et archive des réalisées"
       },
       "recurring": {
         "title": "Récurrent",
@@ -954,7 +961,12 @@
       "emptyPending": "Aucun élément planifié en attente",
       "empty": "Aucun élément planifié pour l’instant",
       "add": "Ajouter un élément planifié",
+      "pausedSection": "En pause ({{count}})",
       "completedSection": "Réalisés ({{count}})",
+      "pause": "Pause",
+      "resume": "Reprendre",
+      "pauseAria": "Mettre en pause «{{title}}»",
+      "resumeAria": "Reprendre «{{title}}»",
       "titleRequired": "Saisir un titre",
       "dateRequired": "Saisir une date",
       "accountRequired": "Sélectionner un compte",
@@ -1294,6 +1306,9 @@
     "PLANNED_ITEM_ALREADY_FULFILLED": "L’élément planifié est déjà réalisé par un autre fait financier",
     "PLANNED_ITEM_ALREADY_DONE_UNLINKED": "L’élément planifié est déjà marqué réalisé sans lien disponible",
     "PLANNED_ITEM_LINKED_FACT": "L’élément planifié est lié à un fait financier indépendant ; le rouvrir avant de modifier : {{fields}}",
+    "PLANNED_ITEM_DONE_CANNOT_PAUSE": "Un élément planifié réalisé ne peut pas être mis en pause",
+    "PLANNED_ITEM_INACTIVE_DONE": "Un élément planifié en pause ne peut pas être marqué comme réalisé sans être repris au préalable",
+    "PLANNED_ITEM_INACTIVE_FULFILL": "Un élément planifié en pause ne peut pas être réalisé",
     "PLANNED_CURRENCY_MISMATCH": "Un élément planifié ne peut être marqué réalisé que si sa devise correspond à celle du compte ({{accountCurrency}}) ; actuellement {{plannedCurrency}}",
     "TRANSFER_CANNOT_FULFILL_PLANNED": "Un virement ne peut pas réaliser un élément planifié",
     "OPERATION_NOT_FOUND": "Opération introuvable",

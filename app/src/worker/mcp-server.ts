@@ -237,7 +237,30 @@ function accountInUseMessage(accountId: number, refs: number): string {
   return `Account ID ${accountId} is referenced by ${refs} operation(s), planned item(s) or recurring rule(s) and cannot be deleted. Move or delete those operations first, or archive the account with account_update (archived: true).`;
 }
 
-const PLANNED_UPDATE_FIELDS = ['date', 'title', 'amount_minor', 'currency', 'account_id', 'category', 'done'] as const;
+const PLANNED_ADD_FIELD_SET = new Set([
+  'date', 'title', 'amount_minor', 'account_id', 'currency', 'category', 'done', 'active',
+  'idempotency_key', 'requestState',
+]);
+const PLANNED_UPDATE_FIELDS = ['date', 'title', 'amount_minor', 'currency', 'account_id', 'category', 'done', 'active'] as const;
+
+function buildPlannedConfirmationSnapshot(
+  type: 'planned_item' | 'planned_done' | 'planned_fulfill',
+  row: Record<string, unknown>,
+): Record<string, unknown> {
+  return {
+    type,
+    id: row.id,
+    revision: row.revision,
+    date: row.date,
+    title: row.title,
+    amount_minor: row.amount_minor,
+    currency: row.currency,
+    account_id: row.account_id,
+    category: row.category,
+    done: row.done,
+    active: row.active,
+  };
+}
 const RECURRING_UPDATE_FIELDS = [
   'title', 'amount_minor', 'currency', 'account_id', 'category', 'frequency',
   'interval_count', 'day_of_month', 'month_of_year', 'next_due_date', 'end_date', 'active',
@@ -745,7 +768,7 @@ const TOOLS = [
   },
   {
     name: 'planned_items_list',
-    description: 'Lists one-off planned income or expense expectations and their completion and fulfillment links.',
+    description: 'Lists one-off planned income or expense expectations with their active/paused state, completion, and fulfillment links.',
     inputSchema: { type: 'object', properties: {} },
     outputSchema: {
       type: 'object',
@@ -901,6 +924,8 @@ const TOOLS = [
         expenses: { type: 'array', items: { type: 'object' } },
         transfers: { type: 'array', items: { type: 'object' } },
         limits: { type: 'array', items: { type: 'object' } },
+        upcoming: { type: 'array', items: { type: 'object' } },
+        paused_upcoming: { type: 'array', items: { type: 'object' } },
         total_balance_minor: { type: 'number' },
         total_delta_minor: { type: 'number' },
         target_currency: { type: 'string' },
@@ -1150,9 +1175,9 @@ const TOOLS = [
   },
   {
     name: 'planned_item_add',
-    description: 'Create a planned item (income or expense). Requires scope "write" and confirmation (MRTR).' + WRITE_TOOL_MRTR_NOTE,
+    description: 'Create a planned item (income or expense, active in forecast by default or paused with active=false). Requires scope "write" and confirmation (MRTR).' + WRITE_TOOL_MRTR_NOTE,
     inputSchema: {
-      type: 'object',
+      type: 'object', additionalProperties: false,
       properties: {
         date: { type: 'string', description: 'Planned item date in YYYY-MM-DD format' },
         title: { type: 'string', description: 'Planned item title' },
@@ -1161,6 +1186,7 @@ const TOOLS = [
         currency: { type: 'string', description: 'Planned item currency (defaults to the account currency)' },
         category: { type: 'string', description: 'Category (optional)' },
         done: { type: 'boolean', description: 'Whether the planned item is marked done right away (default false)' },
+        active: { type: 'boolean', description: 'Whether the planned item is active in forecast; default true' },
         idempotency_key: { type: 'string', description: 'Unique client-generated idempotency key (UUID)' },
         requestState: { type: 'string', description: REQUEST_STATE_DESCRIPTION }
       },
@@ -1177,7 +1203,7 @@ const TOOLS = [
   },
   {
     name: 'planned_item_update',
-    description: 'Partially update a planned item by planned_item_id, including the standard done → operation transition. Requires scope "write" and confirmation (MRTR); uses PATCH /planned-items/:id.' + WRITE_TOOL_MRTR_NOTE,
+    description: 'Partially update a planned item by planned_item_id, including its active/paused state and the standard done → operation transition. Requires scope "write" and confirmation (MRTR); uses PATCH /planned-items/:id.' + WRITE_TOOL_MRTR_NOTE,
     inputSchema: {
       type: 'object', additionalProperties: false,
       properties: {
@@ -1188,7 +1214,8 @@ const TOOLS = [
         currency: { type: 'string', description: 'Currency; when changing it, pass amount_minor in the same request' },
         account_id: { type: 'number', description: 'Account ID' },
         category: { type: ['string', 'null'], description: 'Category; null clears the field' },
-        done: { type: 'boolean', description: 'true materializes plan → operation through the standard path when the account currency is compatible' },
+        done: { type: 'boolean', description: 'true materializes plan → operation through the standard path when the account currency is compatible and the planned item is active' },
+        active: { type: 'boolean', description: 'Whether the planned item is active in forecast; false pauses an open item and true resumes it' },
         idempotency_key: { type: 'string', description: 'Unique idempotency key' },
         requestState: { type: 'string', description: REQUEST_STATE_DESCRIPTION },
       },
@@ -1199,7 +1226,7 @@ const TOOLS = [
   },
   {
     name: 'planned_item_fulfill_existing',
-    description: 'Fulfill a planned item with an already existing financial fact. Does not create or change an operation and does not change the balance; stores a durable linkage. Requires scope "write" and confirmation (MRTR).' + WRITE_TOOL_MRTR_NOTE,
+    description: 'Fulfill an open, active planned item with an already existing financial fact. Does not create or change an operation and does not change the balance; stores a durable linkage. Requires scope "write" and confirmation (MRTR).' + WRITE_TOOL_MRTR_NOTE,
     inputSchema: {
       type: 'object', additionalProperties: false,
       properties: {
@@ -2482,7 +2509,11 @@ async function validateWriteArgs(
   }
 
   if (name === 'planned_item_add') {
-    const { date, title, amount_minor, account_id, currency, category, done } = args;
+    const rejected = Object.keys(args).filter((field) => !PLANNED_ADD_FIELD_SET.has(field));
+    if (rejected.length > 0) {
+      return { error: `Fields not allowed for planned_item_add: ${rejected.join(', ')}` };
+    }
+    const { date, title, amount_minor, account_id, currency, category, done, active } = args;
     if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) || isNaN(Date.parse(date))) {
       return { error: 'Invalid date (expected format YYYY-MM-DD)' };
     }
@@ -2495,6 +2526,15 @@ async function validateWriteArgs(
     if (typeof account_id !== 'number' || !Number.isInteger(account_id) || account_id <= 0) {
       return { error: 'Invalid account_id' };
     }
+    if (done !== undefined && typeof done !== 'boolean') {
+      return { error: 'done must be a boolean' };
+    }
+    if (active !== undefined && typeof active !== 'boolean') {
+      return { error: 'active must be a boolean' };
+    }
+    if (done === true && active === false) {
+      return { error: 'A completed planned item cannot be paused (done=true cannot be combined with active=false)' };
+    }
 
     if (db) {
       const account = await db.prepare('SELECT id, currency FROM accounts WHERE id = ?').bind(account_id).first<{ id: number; currency: string }>();
@@ -2503,8 +2543,9 @@ async function validateWriteArgs(
       }
     }
 
-    const description = `Confirm creating the planned item "${title.trim()}" on ${date} for ${amount_minor} (account ID ${account_id})`;
-    const confirmedArgs = { date, title: title.trim(), amount_minor, account_id, currency, category, done, idempotency_key: idempotencyKey };
+    const pausedSuffix = active === false ? ' (paused)' : '';
+    const description = `Confirm creating the planned item "${title.trim()}" on ${date} for ${amount_minor} (account ID ${account_id})${pausedSuffix}`;
+    const confirmedArgs = { date, title: title.trim(), amount_minor, account_id, currency, category, done, active, idempotency_key: idempotencyKey };
     return { description, confirmedArgs };
   }
 
@@ -2522,13 +2563,9 @@ async function validateWriteArgs(
       loadOperationForMcp(db, operationId),
     ]);
     if (!planned) return { error: 'Planned item not found' };
+    if (planned.active !== 1) return { error: 'A paused planned item cannot be fulfilled' };
     if (!operation) return { error: 'Operation not found' };
-    const confirmationSnapshot = {
-      type: 'planned_fulfill', id: planned.id, revision: planned.revision,
-      date: planned.date, title: planned.title, amount_minor: planned.amount_minor,
-      currency: planned.currency, account_id: planned.account_id,
-      category: planned.category, done: planned.done,
-    };
+    const confirmationSnapshot = buildPlannedConfirmationSnapshot('planned_fulfill', planned);
     return {
       description: `Confirm fulfilling planned item ID ${plannedItemId} with existing operation ID ${operationId}. No new operation is created and the balance does not change.`,
       confirmedArgs: { planned_item_id: plannedItemId, operation_id: operationId, idempotency_key: idempotencyKey },
@@ -2553,6 +2590,17 @@ async function validateWriteArgs(
     if (Object.keys(patchArgs).length === 0) {
       return { error: `Pass at least one field to change: ${fields.join(', ')}` };
     }
+    if (name === 'planned_item_update') {
+      if ('done' in patchArgs && typeof patchArgs.done !== 'boolean') {
+        return { error: 'done must be a boolean' };
+      }
+      if ('active' in patchArgs && typeof patchArgs.active !== 'boolean') {
+        return { error: 'active must be a boolean' };
+      }
+      if (patchArgs.done === true && patchArgs.active === false) {
+        return { error: 'A completed planned item cannot be paused (done=true cannot be combined with active=false)' };
+      }
+    }
     if (name === 'recurring_item_update') {
       const autoSkipError = validateRecurringAutoSkipArgs(args);
       if (autoSkipError) return { error: autoSkipError };
@@ -2563,18 +2611,13 @@ async function validateWriteArgs(
       const existing = await db.prepare(`SELECT * FROM ${table} WHERE id = ?`).bind(rawId).first<Record<string, unknown>>();
       if (!existing) return { error: `${name === 'planned_item_update' ? 'Planned item' : 'Recurring rule'} not found` };
       if (name === 'planned_item_update') {
-        confirmationSnapshot = {
-          type: 'planned_item',
-          id: existing.id,
-          revision: existing.revision,
-          date: existing.date,
-          title: existing.title,
-          amount_minor: existing.amount_minor,
-          currency: existing.currency,
-          account_id: existing.account_id,
-          category: existing.category,
-          done: existing.done,
-        };
+        if (existing.done === 1 && patchArgs.active === false && patchArgs.done !== false) {
+          return { error: 'A completed planned item cannot be paused' };
+        }
+        if (existing.active === 0 && patchArgs.done === true && patchArgs.active !== true) {
+          return { error: 'A paused planned item cannot be marked done without resuming it first' };
+        }
+        confirmationSnapshot = buildPlannedConfirmationSnapshot('planned_item', existing);
       } else {
         confirmationSnapshot = buildRecurringConfirmationSnapshot('recurring_item', existing);
       }
@@ -2599,12 +2642,7 @@ async function validateWriteArgs(
       const existing = await db.prepare(`SELECT * FROM ${table} WHERE id = ?`).bind(rawId).first<Record<string, unknown>>();
       if (!existing) return { error: `${name === 'planned_item_delete' ? 'Planned item' : 'Recurring rule'} not found` };
       confirmationSnapshot = name === 'planned_item_delete'
-        ? {
-            type: 'planned_item', id: existing.id, revision: existing.revision,
-            date: existing.date, title: existing.title, amount_minor: existing.amount_minor,
-            currency: existing.currency, account_id: existing.account_id,
-            category: existing.category, done: existing.done,
-          }
+        ? buildPlannedConfirmationSnapshot('planned_item', existing)
         : buildRecurringConfirmationSnapshot('recurring_item', existing);
     }
     return {
@@ -3251,7 +3289,7 @@ async function confirmationSnapshotStillCurrent(
   if (!db) return false;
   if (snapshot.type === 'planned_item' || snapshot.type === 'planned_done' || snapshot.type === 'planned_fulfill') {
     const row = await db.prepare(
-      'SELECT id, revision, date, title, amount_minor, currency, account_id, category, done FROM planned_items WHERE id = ?',
+      'SELECT id, revision, date, title, amount_minor, currency, account_id, category, done, active FROM planned_items WHERE id = ?',
     ).bind(snapshot.id).first<Record<string, unknown>>();
     if (!row) return false;
     return JSON.stringify({ type: snapshot.type, ...row }) === JSON.stringify(snapshot);
@@ -5008,6 +5046,9 @@ mcpApp.post('/mcp', async (c) => {
           const listed = await providerGet('/planned-items');
           const plannedItem = listed.planned_items?.find((item: any) => item.id === plannedItemId);
           if (!plannedItem) throw new Error(`Provider read-back failed: planned item ${plannedItemId} not found`);
+          if ('active' in state.confirmedArgs && plannedItem.active !== state.confirmedArgs.active) {
+            throw new Error(`Provider read-back failed: planned item ${plannedItemId} active state did not match ${String(state.confirmedArgs.active)}`);
+          }
           if ('done' in state.confirmedArgs) {
             const operations = await providerGet('/operations');
             const operation = operations.operations?.find((item: any) => item.planned_item_id === plannedItemId);

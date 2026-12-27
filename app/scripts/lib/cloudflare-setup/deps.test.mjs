@@ -24,7 +24,7 @@ import {
 describe('deps helpers', () => {
   it('formats a Node install/upgrade error with nodejs.org', () => {
     const text = formatNodeRequirementError('18.20.0');
-    assert.match(text, /Node\.js 22\.13\+ is required \(found 18\.20\.0\)/);
+    assert.match(text, /Node\.js 22\.19\+ is required \(found 18\.20\.0\)/);
     assert.match(text, /Install or upgrade/);
     assert.match(text, new RegExp(NODE_INSTALL_URL.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
     assert.match(text, /npm run setup/);

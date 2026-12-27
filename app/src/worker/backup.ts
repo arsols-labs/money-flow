@@ -181,7 +181,7 @@ export const TABLE_COLUMNS: Record<UserTableName, readonly string[]> = {
   account_aliases: ['id', 'account_id', 'alias_text', 'alias_norm', 'created_at'],
   planned_items: [
     'id', 'date', 'title', 'amount_minor', 'currency', 'account_id',
-    'category', 'done', 'revision',
+    'category', 'done', 'active', 'revision',
   ],
   recurring_items: [
     'id', 'title', 'amount_minor', 'currency', 'account_id', 'category',
@@ -509,6 +509,16 @@ function normalizeRow(
       const done = asFlag(row.done);
       if (done === null) rowInvalid(table, index, 'done');
       row.done = done;
+      if (row.active === undefined || row.active === null) {
+        row.active = 1;
+      } else {
+        const active = asFlag(row.active);
+        if (active === null) rowInvalid(table, index, 'active');
+        row.active = active;
+      }
+      if (row.done === 1 && row.active === 0) {
+        rowInvalid(table, index, 'active');
+      }
       if (row.revision !== null && row.revision !== undefined && typeof row.revision !== 'string') {
         rowInvalid(table, index, 'revision');
       }
@@ -1431,8 +1441,16 @@ export function presentBackupExport(
 ): Record<string, unknown> {
   const orderCount = document.tables.purchase_orders.length;
   const componentCount = document.tables.purchase_order_components.length;
+  const pausedPlannedCount = document.tables.planned_items.filter((row) => row.active === 0).length;
   const tables: Record<string, Record<string, unknown>[]> = {
     ...document.tables,
+    planned_items: document.tables.planned_items.map((row) => {
+      if (options.compatV235 || row.active === 1 || row.active === null || row.active === undefined) {
+        const { active: _ignored, ...rest } = row;
+        return rest;
+      }
+      return row;
+    }),
     purchase_orders: document.tables.purchase_orders.map((row) => {
       if (row.revision === 0 || row.revision === null || row.revision === undefined) {
         const { revision: _ignored, ...rest } = row;
@@ -1480,7 +1498,10 @@ export function presentBackupExport(
       purchase_order_components: componentCount,
     };
     body.omitted = omitted;
-    body.warning = 'Order groupings and links are not included in this v2.35-compatible export. The full backup still has them.';
+    const pausedNote = pausedPlannedCount > 0
+      ? ` Paused state on ${pausedPlannedCount} planned item${pausedPlannedCount === 1 ? '' : 's'} was also omitted.`
+      : '';
+    body.warning = `Order groupings and links are not included in this v2.35-compatible export. The full backup still has them.${pausedNote}`;
   }
   return body;
 }

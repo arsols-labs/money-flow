@@ -325,6 +325,13 @@
     "payments": {
       "title": "Uplate",
       "empty": "Ništa nije zakazano",
+      "emptyActive": "Nema aktivnih zakazanih uplata",
+      "pausedSection": "Pauzirano ({{count}})",
+      "pause": "Pauziraj",
+      "resume": "Nastavi",
+      "pauseAria": "Pauziraj „{{title}}“",
+      "resumeAria": "Nastavi „{{title}}“",
+      "toggleError": "Ažuriranje statusa uplate nije uspelo",
       "zeroAmount": "Nulti iznos",
       "income": "Prihod",
       "expense": "Rashod",
@@ -521,7 +528,7 @@
       },
       "planned": {
         "title": "Planirano",
-        "description": "Jednokratne buduće transakcije sa poznatim datumom i arhivom završenih"
+        "description": "Jednokratne buduće transakcije sa poznatim datumom, pauzom i arhivom završenih"
       },
       "recurring": {
         "title": "Recurring",
@@ -956,7 +963,12 @@
       "emptyPending": "Nema nerealizovanih planiranih stavki",
       "empty": "Još nema planiranih stavki",
       "add": "Dodaj planiranu stavku",
+      "pausedSection": "Pauzirano ({{count}})",
       "completedSection": "Završeno ({{count}})",
+      "pause": "Pauziraj",
+      "resume": "Nastavi",
+      "pauseAria": "Pauziraj „{{title}}“",
+      "resumeAria": "Nastavi „{{title}}“",
       "titleRequired": "Unesite naslov",
       "dateRequired": "Unesite datum",
       "accountRequired": "Izaberite račun",
@@ -1296,6 +1308,9 @@
     "PLANNED_ITEM_ALREADY_FULFILLED": "Planiranu stavku već ispunjava druga finansijska činjenica",
     "PLANNED_ITEM_ALREADY_DONE_UNLINKED": "Planirana stavka je već označena kao gotova bez dostupne veze",
     "PLANNED_ITEM_LINKED_FACT": "Planirana stavka je vezana za nezavisnu finansijsku činjenicu; otvorite je pre izmene: {{fields}}",
+    "PLANNED_ITEM_DONE_CANNOT_PAUSE": "Završena planirana stavka ne može da se pauzira",
+    "PLANNED_ITEM_INACTIVE_DONE": "Pauzirana planirana stavka ne može da se označi kao gotova dok se prvo ne nastavi",
+    "PLANNED_ITEM_INACTIVE_FULFILL": "Pauzirana planirana stavka ne može da se ispuni",
     "PLANNED_CURRENCY_MISMATCH": "Planirana stavka može da se označi kao gotova samo kada se valuta poklapa sa valutom računa ({{accountCurrency}}); trenutno je {{plannedCurrency}}",
     "TRANSFER_CANNOT_FULFILL_PLANNED": "Transfer ne može da ispuni planiranu stavku",
     "OPERATION_NOT_FOUND": "Operacija nije pronađena",

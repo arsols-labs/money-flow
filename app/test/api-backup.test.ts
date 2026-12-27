@@ -502,4 +502,94 @@ describe('parseBackupDocument', () => {
     expect(restoredLegacy.status).toBe(200);
     expect(opPfr.operation.id).toBeGreaterThan(0);
   });
+
+  it('preserves paused planned items on full export/import while omitting active when unused or compat=v2.35', async () => {
+    const accRes = await api('POST', '/api/v2/accounts', {
+      name: 'Planned Backup',
+      currency: 'USD',
+      owner: 'Alex',
+      country: 'USA',
+      balance_minor: 50_000,
+    });
+    expect(accRes.status).toBe(201);
+    const accId = ((await accRes.json()) as { account: { id: number } }).account.id;
+
+    const activeRes = await api('POST', '/api/v2/planned-items', {
+      date: '2026-10-01',
+      title: 'Active plan',
+      amount_minor: -1500,
+      account_id: accId,
+    });
+    expect(activeRes.status).toBe(201);
+
+    // Export with only active planned items: omits `active` field for N -> N-1 compatibility
+    const activeOnlyExport = await exportBackup() as {
+      tables: { planned_items: Array<Record<string, unknown>> };
+    };
+    expect(activeOnlyExport.tables.planned_items).toHaveLength(1);
+    expect('active' in activeOnlyExport.tables.planned_items[0]!).toBe(false);
+
+    const compatActiveOnly = await (await api('GET', '/api/v2/backup/export?compat=v2.35')).json() as {
+      omitted: Record<string, number>;
+      warning: string;
+    };
+    expect(compatActiveOnly.omitted).toEqual({ purchase_orders: 0, purchase_order_components: 0 });
+    expect(compatActiveOnly.warning).not.toMatch(/Paused state/i);
+
+    // Add a paused planned item
+    const pausedRes = await api('POST', '/api/v2/planned-items', {
+      date: '2026-10-05',
+      title: 'Paused plan',
+      amount_minor: -3000,
+      account_id: accId,
+      active: false,
+    });
+    expect(pausedRes.status).toBe(201);
+
+    const fullExport = await exportBackup() as {
+      tables: { planned_items: Array<Record<string, unknown>> };
+    };
+    const exportedActive = fullExport.tables.planned_items.find((r) => r.title === 'Active plan')!;
+    const exportedPaused = fullExport.tables.planned_items.find((r) => r.title === 'Paused plan')!;
+    expect('active' in exportedActive).toBe(false);
+    expect(exportedPaused.active).toBe(0);
+
+    // compat=v2.35 omits `active`, keeps exact omitted shape, and warns about omitted paused state
+    const compatWithPaused = await (await api('GET', '/api/v2/backup/export?compat=v2.35')).json() as {
+      tables: { planned_items: Array<Record<string, unknown>> };
+      omitted: Record<string, number>;
+      warning: string;
+    };
+    expect(compatWithPaused.tables.planned_items.every((r) => !('active' in r))).toBe(true);
+    expect(compatWithPaused.omitted).toEqual({ purchase_orders: 0, purchase_order_components: 0 });
+    expect(compatWithPaused.warning).toMatch(/Paused state on 1 planned item was also omitted\./);
+
+    // Round-trip full export preserves active=1 and active=0
+    await env.DB.prepare('DELETE FROM planned_items').run();
+    const restored = await api('POST', '/api/v2/backup/import', { ...fullExport, confirm: true });
+    expect(restored.status).toBe(200);
+    const dbRows = await env.DB.prepare('SELECT title, active FROM planned_items ORDER BY date ASC')
+      .all<{ title: string; active: number }>();
+    expect(dbRows.results).toEqual([
+      { title: 'Active plan', active: 1 },
+      { title: 'Paused plan', active: 0 },
+    ]);
+
+    // Rejects invalid active flag or done=1 with active=0
+    const badFlag = structuredClone(fullExport);
+    badFlag.tables.planned_items[0]!.active = 2;
+    const resBadFlag = await api('POST', '/api/v2/backup/import', { ...badFlag, confirm: true });
+    expect(resBadFlag.status).toBe(400);
+    await expectErrorCode(resBadFlag, 'BACKUP_ROW_INVALID');
+
+    const badDonePaused = structuredClone(fullExport);
+    badDonePaused.tables.planned_items = [{
+      ...badDonePaused.tables.planned_items[0]!,
+      done: 1,
+      active: 0,
+    }];
+    const resDonePaused = await api('POST', '/api/v2/backup/import', { ...badDonePaused, confirm: true });
+    expect(resDonePaused.status).toBe(400);
+    await expectErrorCode(resDonePaused, 'BACKUP_ROW_INVALID');
+  });
 });

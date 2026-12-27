@@ -20,6 +20,16 @@ function money(minor, currency) {
   return formatMinor(minor, currency);
 }
 
+function formatGroupAmount(minor, currency, amountStyle = 'signed') {
+  if (minor === null || minor === undefined || !currency) return '';
+  if (amountStyle === 'analytics') {
+    if (minor < 0) return formatMinor(-minor, currency);
+    if (minor > 0) return `+${formatMinor(minor, currency)}`;
+    return formatMinor(0, currency);
+  }
+  return formatMinor(minor, currency);
+}
+
 function formatUtcShortDate(calDate, rawDate, locale, emptyLabel) {
   const target = calDate ? `${calDate}T00:00:00Z` : rawDate;
   if (!target) return emptyLabel;
@@ -103,6 +113,7 @@ export default function PurchaseOrderCard({
   onDeleteGroup,
   onRename = null,
   renderNested = null,
+  amountStyle = 'signed',
 }) {
   const { t, i18n } = useTranslation();
   const locale = intlLocale(i18n.resolvedLanguage || i18n.language);
@@ -189,7 +200,7 @@ export default function PurchaseOrderCard({
       || !resolvedTotalCurrency;
     const totalLabel = isIncomplete
       ? t('data.receiptGroups.totalIncomplete')
-      : money(resolvedTotalMinor, resolvedTotalCurrency);
+      : formatGroupAmount(resolvedTotalMinor, resolvedTotalCurrency, amountStyle);
     const resolvedMembers = manualGroup.receipts.filter((receipt) => receipt.resolution === 'resolved');
     const baseKnown = resolvedMembers.length > 0
       && resolvedMembers.every((receipt) => typeof receipt.base_minor === 'number');
@@ -255,7 +266,7 @@ export default function PurchaseOrderCard({
           </div>
           <div className="receipt-total">
             {totalLabel}
-            {showBase && <span className="receipt-usd">≈ {money(baseSum, manualGroup.base_currency)}</span>}
+            {showBase && <span className="receipt-usd">≈ {formatGroupAmount(baseSum, manualGroup.base_currency, amountStyle)}</span>}
           </div>
           <ChevronDown size={15} className={open ? 'chev chev--open' : 'chev'} aria-hidden="true" />
         </div>
@@ -321,13 +332,13 @@ export default function PurchaseOrderCard({
   let baseLine = null;
   if (postedRows.length === 1) {
     const only = postedRows[0];
-    totalLabel = money(negateMinor(only.posted_total_minor), only.currency) || t('common.emptyDash');
+    totalLabel = formatGroupAmount(negateMinor(only.posted_total_minor), only.currency, amountStyle) || t('common.emptyDash');
     if (
       order.base_currency
       && only.currency !== order.base_currency
       && typeof order.posted_base_minor === 'number'
     ) {
-      baseLine = money(negateMinor(order.posted_base_minor), order.base_currency);
+      baseLine = formatGroupAmount(negateMinor(order.posted_base_minor), order.base_currency, amountStyle);
     }
   } else if (postedRows.length > 1) {
     if (
@@ -337,10 +348,10 @@ export default function PurchaseOrderCard({
     ) {
       totalLabel = t('data.receiptGroups.totalIncomplete');
     } else {
-      totalLabel = money(negateMinor(order.posted_base_minor), order.base_currency) || t('common.emptyDash');
+      totalLabel = formatGroupAmount(negateMinor(order.posted_base_minor), order.base_currency, amountStyle) || t('common.emptyDash');
     }
   } else if (order.order_total_minor !== null && order.order_total_currency) {
-    totalLabel = money(negateMinor(order.order_total_minor), order.order_total_currency) || t('common.emptyDash');
+    totalLabel = formatGroupAmount(negateMinor(order.order_total_minor), order.order_total_currency, amountStyle) || t('common.emptyDash');
   }
 
   const headerWarnings = [];

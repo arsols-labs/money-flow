@@ -6,7 +6,7 @@ operation plus completion operation.”
 
 ## Candidate gate
 
-Read open planned items, active recurring rules, and `recurring_policies_list`
+Read open, active planned items, active recurring rules, and `recurring_policies_list`
 before writing. Auto-route only when exactly one candidate satisfies all
 mandatory dimensions:
 
@@ -31,7 +31,7 @@ than one candidate is ambiguous and requires owner input.
 
 ### Planned item
 
-When one receipt line exactly satisfies one open planned item, call
+When one receipt line exactly satisfies one open, active planned item, call
 `planned_item_update` with the actual date, account, amount, category/title as
 needed, and `done=true` **instead of** `operation_add` for that line. Verify the
 returned linked operation and the plan's `done` state.
@@ -58,7 +58,7 @@ Never infer `N` from price alone when quantity is absent or non-integral.
 
 A periodic reconciliation scan must not materialize a second fact.
 
-- For one exact open planned item, call `planned_item_fulfill_existing` with the
+- For one exact open, active planned item, call `planned_item_fulfill_existing` with the
   verified operation ID. Read back `done=true`, the linked fulfillment, the
   unchanged operation provenance, unchanged operation count, and unchanged
   balances.

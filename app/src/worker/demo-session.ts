@@ -11,6 +11,7 @@ import migration0028 from '../../migrations/0028_country_versioned_rules.sql';
 import migration0029 from '../../migrations/0029_recurring_auto_skip.sql';
 import migration0030 from '../../migrations/0030_receipt_membership_invariants.sql';
 import migration0031 from '../../migrations/0031_oauth_consent_nonces.sql';
+import migration0032 from '../../migrations/0032_planned_items_active.sql';
 import seedSql from '../../scripts/seed-demo.sql';
 import { DEMO_SESSION_TTL_SECONDS } from './demo-flag';
 import { splitSqlStatements } from './sql-split';
@@ -33,6 +34,7 @@ const MIGRATION_SQL = [
   migration0029,
   migration0030,
   migration0031,
+  migration0032,
 ];
 
 function computeSeedFingerprint(source: string): string {
@@ -52,7 +54,7 @@ export const DEMO_SEED_FINGERPRINT = computeSeedFingerprint(seedSql);
 
 // Internal DO KV is not exported, restored or deleted with user SQL settings.
 const SCHEMA_VERSION_KEY = 'demo_schema_version';
-const SCHEMA_VERSION = 32;
+const SCHEMA_VERSION = 33;
 
 const KNOWN_DEMO_CURRENCIES: Readonly<Record<string, { minor_digits: number; symbol: string }>> = {
   USD: { minor_digits: 2, symbol: '$' },
@@ -176,6 +178,7 @@ function upgradeStatementImport(sql: SqlStorage): void {
   applyMissingSchema(sql, migration0029);
   applyMissingSchema(sql, migration0030);
   applyMissingSchema(sql, migration0031);
+  applyMissingSchema(sql, migration0032);
 }
 
 function backfillMissingDemoCurrencyStandards(sql: SqlStorage): void {

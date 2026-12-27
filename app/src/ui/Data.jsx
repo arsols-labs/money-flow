@@ -807,6 +807,8 @@ export function DataDashboard({
               expanded={Boolean(filters.plannedOpen)}
               onToggle={() => onToggleSection('planned')}
               search={search}
+              pausedOpen={filters.pausedPlannedOpen}
+              onTogglePausedOpen={() => onUpdateFilter('pausedPlannedOpen', !filters.pausedPlannedOpen)}
               doneOpen={filters.donePlannedOpen}
               onToggleDoneOpen={() => onUpdateFilter('donePlannedOpen', !filters.donePlannedOpen)}
             />

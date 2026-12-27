@@ -149,25 +149,25 @@ describe('reserved production guards', () => {
 describe('parseNodeMajor', () => {
   it('reads the major version', () => {
     assert.equal(parseNodeMajor('22.14.0'), 22);
-    assert.equal(parseNodeMajor('v22.13.0'), 22);
+    assert.equal(parseNodeMajor('v22.19.0'), 22);
     assert.equal(parseNodeMajor('20.0.0'), 20);
   });
 });
 
 describe('parseNodeVersion and isSupportedNodeVersion', () => {
   it('parses major, minor, and patch with optional v prefix', () => {
-    assert.deepEqual(parseNodeVersion('22.13.0'), { major: 22, minor: 13, patch: 0 });
+    assert.deepEqual(parseNodeVersion('22.19.0'), { major: 22, minor: 19, patch: 0 });
     assert.deepEqual(parseNodeVersion('v22.23.1'), { major: 22, minor: 23, patch: 1 });
     assert.equal(parseNodeVersion(''), null);
     assert.equal(parseNodeVersion('bad'), null);
   });
 
-  it('enforces the 22.13+ minimum Node version across major and minor boundaries', () => {
+  it('enforces the 22.19+ minimum Node version across major and minor boundaries', () => {
     assert.equal(isSupportedNodeVersion('18.20.0'), false);
     assert.equal(isSupportedNodeVersion('20.19.0'), false);
-    assert.equal(isSupportedNodeVersion('22.12.0'), false);
-    assert.equal(isSupportedNodeVersion('22.13.0'), true);
-    assert.equal(isSupportedNodeVersion('v22.13.0'), true);
+    assert.equal(isSupportedNodeVersion('22.18.0'), false);
+    assert.equal(isSupportedNodeVersion('22.19.0'), true);
+    assert.equal(isSupportedNodeVersion('v22.19.0'), true);
     assert.equal(isSupportedNodeVersion('22.23.1'), true);
     assert.equal(isSupportedNodeVersion('24.0.0'), true);
     assert.equal(isSupportedNodeVersion(''), false);

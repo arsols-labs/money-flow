@@ -660,6 +660,18 @@ export const DEMO_PLANNED = Object.freeze([
     category: 'Home',
     done: 0,
   },
+  // Paused planned item: visible under Data -> Planned (Paused) and Pulse -> Upcoming (Paused),
+  // excluded from the active cash-flow projection until resumed.
+  {
+    date: daysAhead(14),
+    title: 'Standing desk upgrade',
+    amount_minor: -42000,
+    currency: 'USD',
+    account: 'Everyday Checking',
+    category: 'Home',
+    done: 0,
+    active: 0,
+  },
 ]);
 
 export const DEMO_RECURRING = Object.freeze([
@@ -871,7 +883,7 @@ ${accountRef(op.account)}
 
 function insertPlanned(item) {
   return `INSERT INTO planned_items (
-  date, title, amount_minor, currency, account_id, category, done
+  date, title, amount_minor, currency, account_id, category, done, active
 )
 SELECT
   ${sqlValue(item.date)},
@@ -880,7 +892,8 @@ SELECT
   ${sqlString(item.currency)},
   a.id,
   ${sqlValue(item.category)},
-  ${item.done}
+  ${item.done},
+  ${item.active ?? 1}
 ${accountRef(item.account)}
   AND ${SEED_GUARD}
   AND NOT EXISTS (

@@ -56,26 +56,18 @@ type CredentialLifecycle = {
 export const MAX_PASSKEYS_COUNT = 10;
 
 /**
- * Stable Cloudflare preview aliases used by this repository.
- * Not `*.workers.dev` — ephemeral branch hosts are allowed only when they
- * are the request edge host (same-origin).
- */
-export const CANONICAL_PREVIEW_HOSTS = [
-  // Public cut: no private preview allowlist. Self-host sets APP_DOMAIN via setup.
-] as const;
-
-/**
  * Host validation against Host Header Injection and Origin Spoofing.
  * Only these are allowed:
  * 1. The request edge host (guaranteed by Cloudflare)
  * 2. The explicitly configured env.APP_DOMAIN
- * 3. The canonical staging/dev preview aliases of this project
+ * 3. Exact hosts explicitly configured for this deployment
  * 4. Localhost / 127.0.0.1 for local development
  */
 export function isAllowedHost(
   hostname: string,
   edgeHostname: string,
   appDomain?: string,
+  extraAllowedHosts?: readonly string[],
 ): boolean {
   const h = hostname.toLowerCase();
   const edge = edgeHostname.toLowerCase();
@@ -93,8 +85,8 @@ export function isAllowedHost(
     if (h === configured) return true;
   }
 
-  // 3. Only known staging/dev preview aliases — not all of *.workers.dev
-  if ((CANONICAL_PREVIEW_HOSTS as readonly string[]).includes(h)) {
+  // 3. Exact matches only. A missing or malformed allowlist grants no extra trust.
+  if (Array.isArray(extraAllowedHosts) && extraAllowedHosts.includes(h)) {
     return true;
   }
 
@@ -145,7 +137,7 @@ export function resolveOrigin(c: OriginContext): string {
   if (originHeader) {
     try {
       const u = new URL(originHeader);
-      if (isAllowedHost(u.hostname, edgeHost, c.env?.APP_DOMAIN)) {
+      if (isAllowedHost(u.hostname, edgeHost, c.env?.APP_DOMAIN, c.env?.EXTRA_ALLOWED_HOSTS)) {
         return u.origin;
       }
     } catch {}
@@ -155,7 +147,7 @@ export function resolveOrigin(c: OriginContext): string {
   const hostHeader = getHeader(c.req, 'x-forwarded-host') || getHeader(c.req, 'host');
   if (hostHeader) {
     const hostWithoutPort = hostHeader.split(':')[0].trim();
-    if (isAllowedHost(hostWithoutPort, edgeHost, c.env?.APP_DOMAIN)) {
+    if (isAllowedHost(hostWithoutPort, edgeHost, c.env?.APP_DOMAIN, c.env?.EXTRA_ALLOWED_HOSTS)) {
       const proto =
         getHeader(c.req, 'x-forwarded-proto') ||
         (c.req.url.startsWith('https:') ? 'https' : 'http');
@@ -164,7 +156,7 @@ export function resolveOrigin(c: OriginContext): string {
   }
 
   // 3. Edge URL origin
-  if (edgeHost && isAllowedHost(edgeHost, edgeHost, c.env?.APP_DOMAIN)) {
+  if (edgeHost && isAllowedHost(edgeHost, edgeHost, c.env?.APP_DOMAIN, c.env?.EXTRA_ALLOWED_HOSTS)) {
     return edgeOrigin;
   }
 
@@ -194,7 +186,7 @@ export function resolveRpID(c: OriginContext): string {
   if (originHeader) {
     try {
       const originHost = new URL(originHeader).hostname;
-      if (isAllowedHost(originHost, edgeHost, c.env?.APP_DOMAIN)) {
+      if (isAllowedHost(originHost, edgeHost, c.env?.APP_DOMAIN, c.env?.EXTRA_ALLOWED_HOSTS)) {
         return originHost;
       }
     } catch {}
@@ -204,13 +196,13 @@ export function resolveRpID(c: OriginContext): string {
   const hostHeader = getHeader(c.req, 'x-forwarded-host') || getHeader(c.req, 'host');
   if (hostHeader) {
     const rawHost = hostHeader.split(':')[0].trim();
-    if (isAllowedHost(rawHost, edgeHost, c.env?.APP_DOMAIN)) {
+    if (isAllowedHost(rawHost, edgeHost, c.env?.APP_DOMAIN, c.env?.EXTRA_ALLOWED_HOSTS)) {
       return rawHost;
     }
   }
 
   // 3. Edge URL hostname
-  if (edgeHost && isAllowedHost(edgeHost, edgeHost, c.env?.APP_DOMAIN)) {
+  if (edgeHost && isAllowedHost(edgeHost, edgeHost, c.env?.APP_DOMAIN, c.env?.EXTRA_ALLOWED_HOSTS)) {
     return edgeHost;
   }
 
@@ -244,7 +236,7 @@ export function isAllowedOrigin(origin: string | undefined, c: OriginContext): b
       return edgeUrl !== null && originUrl.origin === edgeUrl.origin;
     }
     const edgeHost = edgeUrl?.hostname || 'localhost';
-    return isAllowedHost(originUrl.hostname, edgeHost, c.env?.APP_DOMAIN);
+    return isAllowedHost(originUrl.hostname, edgeHost, c.env?.APP_DOMAIN, c.env?.EXTRA_ALLOWED_HOSTS);
   } catch {
     return false;
   }

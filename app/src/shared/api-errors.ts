@@ -49,6 +49,9 @@ export const API_ERROR_CODES = [
   'PLANNED_ITEM_LINKED_FACT',
   'PLANNED_CURRENCY_MISMATCH',
   'TRANSFER_CANNOT_FULFILL_PLANNED',
+  'PLANNED_ITEM_DONE_CANNOT_PAUSE',
+  'PLANNED_ITEM_INACTIVE_DONE',
+  'PLANNED_ITEM_INACTIVE_FULFILL',
 
   'OPERATION_NOT_FOUND',
   'OPERATION_ALREADY_CLAIMED',
@@ -300,6 +303,9 @@ export const API_ERROR_MESSAGES: Record<ApiErrorCode, string> = {
   PLANNED_CURRENCY_MISMATCH:
     'A planned item can be marked done only when its currency matches the account currency ({{accountCurrency}}); it is currently {{plannedCurrency}}',
   TRANSFER_CANNOT_FULFILL_PLANNED: 'A transfer cannot fulfill a planned item',
+  PLANNED_ITEM_DONE_CANNOT_PAUSE: 'A completed planned item cannot be paused',
+  PLANNED_ITEM_INACTIVE_DONE: 'A paused planned item cannot be marked done without resuming it first',
+  PLANNED_ITEM_INACTIVE_FULFILL: 'A paused planned item cannot be fulfilled',
 
   OPERATION_NOT_FOUND: 'Operation not found',
   OPERATION_ALREADY_CLAIMED: 'The operation already fulfills another expectation',

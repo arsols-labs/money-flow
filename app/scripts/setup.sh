@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 MIN_NODE_MAJOR=22
-MIN_NODE_MINOR=13
+MIN_NODE_MINOR=19
 MIN_NODE_LABEL="${MIN_NODE_MAJOR}.${MIN_NODE_MINOR}+"
 NODE_INSTALL_URL='https://nodejs.org/'
 

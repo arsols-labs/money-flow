@@ -73,6 +73,7 @@ const EXPECTED_INDEXES = [
   'idx_operations_transfer_id',
   'idx_pending_account_strings_raw_norm',
   'idx_planned_items_account_id',
+  'idx_planned_items_active_date',
   'idx_planned_items_date',
   'idx_poc_order',
   'idx_poc_pfr',
@@ -762,7 +763,7 @@ describe('accounts — table rebuild by migration 0004', () => {
 });
 
 describe('planned_items', () => {
-  it('writes a planned operation with a sign', async () => {
+  it('writes a planned operation with a sign and defaults active to 1', async () => {
     const accountId = await insertAccount();
     await env.DB.prepare(
       `INSERT INTO planned_items (date, title, amount_minor, currency, account_id, category)
@@ -771,9 +772,49 @@ describe('planned_items', () => {
       .bind(accountId)
       .run();
     const row = await env.DB.prepare(
-      'SELECT amount_minor, done FROM planned_items',
-    ).first<{ amount_minor: number; done: number }>();
-    expect(row).toEqual({ amount_minor: -95000, done: 0 });
+      'SELECT amount_minor, done, active FROM planned_items',
+    ).first<{ amount_minor: number; done: number; active: number }>();
+    expect(row).toEqual({ amount_minor: -95000, done: 0, active: 1 });
+  });
+
+  it('allows active = 0 when done = 0 and rejects invalid active or paused done rows', async () => {
+    const accountId = await insertAccount();
+    await env.DB.prepare(
+      `INSERT INTO planned_items (date, title, amount_minor, currency, account_id, done, active)
+       VALUES ('2026-09-01', 'Пауза', -5000, 'RSD', ?, 0, 0)`,
+    ).bind(accountId).run();
+    const paused = await env.DB.prepare(
+      `SELECT done, active FROM planned_items WHERE title = 'Пауза'`,
+    ).first<{ done: number; active: number }>();
+    expect(paused).toEqual({ done: 0, active: 0 });
+
+    await expectRejected(
+      `INSERT INTO planned_items (date, title, amount_minor, currency, account_id, active)
+       VALUES ('2026-09-01', 'Bad flag', -5000, 'RSD', ?, 2)`,
+      accountId,
+    );
+    await expectRejected(
+      `INSERT INTO planned_items (date, title, amount_minor, currency, account_id, done, active)
+       VALUES ('2026-09-01', 'Done paused', -5000, 'RSD', ?, 1, 0)`,
+      accountId,
+    );
+    await expectRejected(`UPDATE planned_items SET done = 1 WHERE title = 'Пауза'`);
+    await env.DB.prepare(`UPDATE planned_items SET done = 1, active = 1 WHERE title = 'Пауза'`).run();
+    await expectRejected(`UPDATE planned_items SET active = 0 WHERE title = 'Пауза'`);
+    await env.DB.prepare(`UPDATE planned_items SET done = 0, active = 0 WHERE title = 'Пауза'`).run();
+    const reopenedPaused = await env.DB.prepare(
+      `SELECT done, active FROM planned_items WHERE title = 'Пауза'`,
+    ).first<{ done: number; active: number }>();
+    expect(reopenedPaused).toEqual({ done: 0, active: 0 });
+  });
+
+  it('keeps idx_planned_items_active_date as a partial index for open active items', async () => {
+    const row = await env.DB.prepare(
+      `SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_planned_items_active_date'`,
+    ).first<{ sql: string }>();
+    expect(row?.sql.replace(/\s+/g, ' ').trim()).toBe(
+      'CREATE INDEX idx_planned_items_active_date ON planned_items (date) WHERE done = 0 AND active = 1',
+    );
   });
 
   it('rejects a zero amount', async () => {

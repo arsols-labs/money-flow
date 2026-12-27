@@ -422,6 +422,23 @@ describe('DEMO_MODE session isolation', { timeout: 30_000 }, () => {
       expect(item.auto_skip_after_days).toBeGreaterThanOrEqual(2);
       expect(item.last_fulfillment?.outcome).toBe('skipped');
     }
+
+    const plannedRes = await demoFetch('/api/v2/planned-items', {}, cookie);
+    expect(plannedRes.status).toBe(200);
+    const plannedBody = await plannedRes.json<{
+      planned_items: Array<{ title: string; done: boolean; active: boolean }>;
+    }>();
+    const pausedPlan = plannedBody.planned_items.find((item) => item.title === 'Standing desk upgrade');
+    expect(pausedPlan).toMatchObject({ title: 'Standing desk upgrade', done: false, active: false });
+
+    const forecastRes = await demoFetch('/api/v2/forecast', {}, cookie);
+    expect(forecastRes.status).toBe(200);
+    const forecastBody = await forecastRes.json<{
+      upcoming: Array<{ title: string; kind: string }>;
+      paused_upcoming: Array<{ title: string; kind: string }>;
+    }>();
+    expect(forecastBody.upcoming.some((u) => u.title === 'Standing desk upgrade')).toBe(false);
+    expect(forecastBody.paused_upcoming.some((u) => u.title === 'Standing desk upgrade' && u.kind === 'planned')).toBe(true);
     expect(sharedCalls).toEqual([]);
   });
 

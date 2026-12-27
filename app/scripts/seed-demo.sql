@@ -2763,7 +2763,7 @@ WHERE po.provider = 'manual'
   );
 
 INSERT INTO planned_items (
-  date, title, amount_minor, currency, account_id, category, done
+  date, title, amount_minor, currency, account_id, category, done, active
 )
 SELECT
   date('now', '+21 days'),
@@ -2772,7 +2772,8 @@ SELECT
   'USD',
   a.id,
   'Travel',
-  0
+  0,
+  1
 FROM accounts a
 WHERE a.name = 'Everyday Checking' AND a.owner = 'Household'
   AND EXISTS (SELECT 1 FROM settings WHERE key = 'setup_demo_seed' AND value = '1')
@@ -2782,7 +2783,7 @@ WHERE a.name = 'Everyday Checking' AND a.owner = 'Household'
   );
 
 INSERT INTO planned_items (
-  date, title, amount_minor, currency, account_id, category, done
+  date, title, amount_minor, currency, account_id, category, done, active
 )
 SELECT
   date('now', '+45 days'),
@@ -2791,7 +2792,8 @@ SELECT
   'USD',
   a.id,
   'Shopping',
-  0
+  0,
+  1
 FROM accounts a
 WHERE a.name = 'Everyday Checking' AND a.owner = 'Household'
   AND EXISTS (SELECT 1 FROM settings WHERE key = 'setup_demo_seed' AND value = '1')
@@ -2801,7 +2803,7 @@ WHERE a.name = 'Everyday Checking' AND a.owner = 'Household'
   );
 
 INSERT INTO planned_items (
-  date, title, amount_minor, currency, account_id, category, done
+  date, title, amount_minor, currency, account_id, category, done, active
 )
 SELECT
   date('now', '+18 days'),
@@ -2810,7 +2812,8 @@ SELECT
   'EUR',
   a.id,
   'Insurance',
-  0
+  0,
+  1
 FROM accounts a
 WHERE a.name = 'Rhine Checking' AND a.owner = 'Household'
   AND EXISTS (SELECT 1 FROM settings WHERE key = 'setup_demo_seed' AND value = '1')
@@ -2820,7 +2823,7 @@ WHERE a.name = 'Rhine Checking' AND a.owner = 'Household'
   );
 
 INSERT INTO planned_items (
-  date, title, amount_minor, currency, account_id, category, done
+  date, title, amount_minor, currency, account_id, category, done, active
 )
 SELECT
   date('now', '-12 days'),
@@ -2829,6 +2832,7 @@ SELECT
   'USD',
   a.id,
   'Home',
+  1,
   1
 FROM accounts a
 WHERE a.name = 'Everyday Checking' AND a.owner = 'Household'
@@ -2839,7 +2843,7 @@ WHERE a.name = 'Everyday Checking' AND a.owner = 'Household'
   );
 
 INSERT INTO planned_items (
-  date, title, amount_minor, currency, account_id, category, done
+  date, title, amount_minor, currency, account_id, category, done, active
 )
 SELECT
   date('now', '+6 days'),
@@ -2848,7 +2852,8 @@ SELECT
   'EUR',
   a.id,
   'Travel',
-  0
+  0,
+  1
 FROM accounts a
 WHERE a.name = 'Travel Cash' AND a.owner = 'Household'
   AND EXISTS (SELECT 1 FROM settings WHERE key = 'setup_demo_seed' AND value = '1')
@@ -2858,7 +2863,7 @@ WHERE a.name = 'Travel Cash' AND a.owner = 'Household'
   );
 
 INSERT INTO planned_items (
-  date, title, amount_minor, currency, account_id, category, done
+  date, title, amount_minor, currency, account_id, category, done, active
 )
 SELECT
   date('now', '+48 days'),
@@ -2867,13 +2872,34 @@ SELECT
   'GBP',
   a.id,
   'Home',
-  0
+  0,
+  1
 FROM accounts a
 WHERE a.name = 'Sterling Current' AND a.owner = 'Household'
   AND EXISTS (SELECT 1 FROM settings WHERE key = 'setup_demo_seed' AND value = '1')
   AND NOT EXISTS (
     SELECT 1 FROM planned_items
     WHERE title = 'Winter boiler service' AND account_id = a.id
+  );
+
+INSERT INTO planned_items (
+  date, title, amount_minor, currency, account_id, category, done, active
+)
+SELECT
+  date('now', '+14 days'),
+  'Standing desk upgrade',
+  -42000,
+  'USD',
+  a.id,
+  'Home',
+  0,
+  0
+FROM accounts a
+WHERE a.name = 'Everyday Checking' AND a.owner = 'Household'
+  AND EXISTS (SELECT 1 FROM settings WHERE key = 'setup_demo_seed' AND value = '1')
+  AND NOT EXISTS (
+    SELECT 1 FROM planned_items
+    WHERE title = 'Standing desk upgrade' AND account_id = a.id
   );
 
 INSERT INTO operations (

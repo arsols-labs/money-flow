@@ -9,6 +9,8 @@ export interface Env {
   SESSION_SECRET: string;
   SETUP_TOKEN: string;
   APP_DOMAIN?: string;
+  /** Exact additional hostnames for this deployment. */
+  EXTRA_ALLOWED_HOSTS?: readonly string[];
   AUTH_USER_NAME?: string;
   /** `"1"` selects session-isolated demo ledgers. Unset on production and self-hosted installs. */
   DEMO_MODE?: string;

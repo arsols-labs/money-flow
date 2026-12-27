@@ -889,7 +889,7 @@ describe('runSetup auth UX', () => {
 
 describe('runSetup Node and deps shepherding', () => {
   it('explains how to install or upgrade Node instead of failing silently', async () => {
-    for (const unsupported of ['20.19.0', '22.12.0']) {
+    for (const unsupported of ['20.19.0', '22.18.0']) {
       await assert.rejects(
         () =>
           runSetup({
@@ -903,7 +903,7 @@ describe('runSetup Node and deps shepherding', () => {
             fs: memoryFs(),
           }),
         (err) => {
-          assert.match(err.message, /Node\.js 22\.13\+ is required/);
+          assert.match(err.message, /Node\.js 22\.19\+ is required/);
           assert.match(err.message, /https:\/\/nodejs\.org\//);
           return true;
         },

@@ -24,6 +24,7 @@ describe('planned_items', () => {
       account_id: account.id,
       category: null,
       done: false,
+      active: true,
     });
 
     const listRes = await api('GET', '/api/v2/planned-items');
@@ -173,15 +174,126 @@ describe('planned_items', () => {
     expect(again.status).toBe(404);
   });
 
-  it('GET sorts by done ASC, date ASC, id ASC', async () => {
+  it('GET sorts by done ASC, active DESC, date ASC, id ASC', async () => {
     const { account } = await createAccount();
     const c = await createPlannedItem(account.id, { title: 'C', date: '2026-09-01', done: true });
+    const pausedEarly = await createPlannedItem(account.id, { title: 'Paused', date: '2026-08-01', active: false });
     const a = await createPlannedItem(account.id, { title: 'A', date: '2026-09-05' });
     const b = await createPlannedItem(account.id, { title: 'B', date: '2026-09-01' });
 
     const listRes = await api('GET', '/api/v2/planned-items');
     const list = (await listRes.json()) as { planned_items: Array<Record<string, unknown>> };
-    expect(list.planned_items.map((p) => p.id)).toEqual([b.planned_item.id, a.planned_item.id, c.planned_item.id]);
+    expect(list.planned_items.map((p) => p.id)).toEqual([
+      b.planned_item.id,
+      a.planned_item.id,
+      pausedEarly.planned_item.id,
+      c.planned_item.id,
+    ]);
+  });
+
+  it('supports active pause/resume on POST and PATCH and enforces done/active invariants', async () => {
+    const { account } = await createAccount({ currency: 'USD', balance_minor: 50000 });
+    const { account: eurAccount } = await createAccount({ name: 'EUR', currency: 'EUR', balance_minor: 50000 });
+
+    // POST paused open item
+    const paused = await createPlannedItem(account.id, { title: 'Paused plan', active: false });
+    expect(paused.planned_item).toMatchObject({ done: false, active: false });
+
+    // POST done + inactive -> 400 PLANNED_ITEM_DONE_CANNOT_PAUSE (even if currency mismatches account)
+    const badPost = await api('POST', '/api/v2/planned-items', {
+      date: '2026-09-01',
+      title: 'Bad done paused',
+      amount_minor: -1000,
+      currency: 'USD',
+      account_id: eurAccount.id,
+      done: true,
+      active: false,
+    });
+    expect(badPost.status).toBe(400);
+    expect((await errorBody(badPost)).code).toBe('PLANNED_ITEM_DONE_CANNOT_PAUSE');
+
+    // POST/PATCH invalid active -> 400 FIELD_TYPE_BOOLEAN
+    const badBoolPost = await api('POST', '/api/v2/planned-items', {
+      date: '2026-09-01',
+      title: 'Bad bool',
+      amount_minor: -1000,
+      account_id: account.id,
+      active: 'no',
+    });
+    expect(badBoolPost.status).toBe(400);
+    expect((await errorBody(badBoolPost)).code).toBe('FIELD_TYPE_BOOLEAN');
+
+    const badBoolPatch = await api('PATCH', `/api/v2/planned-items/${paused.planned_item.id}`, { active: 2 });
+    expect(badBoolPatch.status).toBe(400);
+    expect((await errorBody(badBoolPatch)).code).toBe('FIELD_TYPE_BOOLEAN');
+
+    // PATCH done: true on paused item -> 409 PLANNED_ITEM_INACTIVE_DONE
+    const doneWhilePaused = await api('PATCH', `/api/v2/planned-items/${paused.planned_item.id}`, { done: true });
+    expect(doneWhilePaused.status).toBe(409);
+    expect((await errorBody(doneWhilePaused)).code).toBe('PLANNED_ITEM_INACTIVE_DONE');
+
+    // PATCH { done: true, active: false } -> 409 PLANNED_ITEM_DONE_CANNOT_PAUSE
+    const bothOpen = await api('PATCH', `/api/v2/planned-items/${paused.planned_item.id}`, {
+      done: true,
+      active: false,
+    });
+    expect(bothOpen.status).toBe(409);
+    expect((await errorBody(bothOpen)).code).toBe('PLANNED_ITEM_DONE_CANNOT_PAUSE');
+
+    // PATCH { active: true } resumes, then { active: false } pauses
+    const resumed = await api('PATCH', `/api/v2/planned-items/${paused.planned_item.id}`, { active: true });
+    expect(resumed.status).toBe(200);
+    expect(((await resumed.json()) as { planned_item: Record<string, unknown> }).planned_item).toMatchObject({
+      done: false,
+      active: true,
+    });
+
+    const repaused = await api('PATCH', `/api/v2/planned-items/${paused.planned_item.id}`, { active: false });
+    expect(repaused.status).toBe(200);
+    expect(((await repaused.json()) as { planned_item: Record<string, unknown> }).planned_item).toMatchObject({
+      done: false,
+      active: false,
+    });
+
+    // Atomic { active: true, done: true } on paused item works
+    const resumedAndDone = await api('PATCH', `/api/v2/planned-items/${paused.planned_item.id}`, {
+      active: true,
+      done: true,
+    });
+    expect(resumedAndDone.status).toBe(200);
+    expect(((await resumedAndDone.json()) as { planned_item: Record<string, unknown> }).planned_item).toMatchObject({
+      done: true,
+      active: true,
+    });
+
+    // PATCH { active: false } on done item -> 409 PLANNED_ITEM_DONE_CANNOT_PAUSE
+    const pauseDone = await api('PATCH', `/api/v2/planned-items/${paused.planned_item.id}`, { active: false });
+    expect(pauseDone.status).toBe(409);
+    expect((await errorBody(pauseDone)).code).toBe('PLANNED_ITEM_DONE_CANNOT_PAUSE');
+
+    // Atomic { done: false, active: false } on done item works
+    const reopenAndPause = await api('PATCH', `/api/v2/planned-items/${paused.planned_item.id}`, {
+      done: false,
+      active: false,
+    });
+    expect(reopenAndPause.status).toBe(200);
+    expect(((await reopenAndPause.json()) as { planned_item: Record<string, unknown> }).planned_item).toMatchObject({
+      done: false,
+      active: false,
+    });
+
+    // Snapshot CAS rejects stale active state
+    const row = await env.DB.prepare('SELECT * FROM planned_items WHERE id = ?')
+      .bind(paused.planned_item.id)
+      .first<Record<string, unknown>>();
+    expect(row?.active).toBe(0);
+    expect((await api('PATCH', `/api/v2/planned-items/${paused.planned_item.id}`, { active: true })).status).toBe(200);
+    const stalePatch = await api('PATCH', `/api/v2/planned-items/${paused.planned_item.id}`, {
+      title: 'Changed',
+      __mcp_expected_snapshot: { type: 'planned_item', ...row },
+    });
+    expect(stalePatch.status).toBe(409);
+    expect((await errorBody(stalePatch)).code).toBe('PLANNED_ITEM_STALE');
   });
 
   // A planned item created THROUGH CRUD closes the account dimension lock

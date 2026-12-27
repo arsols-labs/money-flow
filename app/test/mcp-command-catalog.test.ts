@@ -93,6 +93,10 @@ describe('MCP command catalog', () => {
     }
 
     expect(getMcpCommandCatalogEntry('nonexistent_tool_for_test')).toBeUndefined();
+    expect(getMcpCommandCatalogEntry('planned_items_list')?.purpose).toContain('active/paused state');
+    expect(getMcpCommandCatalogEntry('planned_item_add')?.whenNotToCall).toContain('PLANNED_ITEM_DONE_CANNOT_PAUSE');
+    expect(getMcpCommandCatalogEntry('planned_item_update')?.whenNotToCall).toContain('PLANNED_ITEM_INACTIVE_DONE');
+    expect(getMcpCommandCatalogEntry('planned_item_fulfill_existing')?.whenNotToCall).toContain('PLANNED_ITEM_INACTIVE_FULFILL');
   });
 
   it('matches live read vs write scopes and auto_confirm schema exposure', async () => {

@@ -920,4 +920,98 @@ describe('planned_items → operation', () => {
     expect(plan.done).toBe(true);
     expect(await balanceOf(account.id)).toBe(100000 + plan.amount_minor);
   });
+
+  it('rejects fulfilling a paused planned item, supports atomic resume+fulfill / reopen+pause, and preserves positional CAS', async () => {
+    const { account } = await createAccount({ balance_minor: 100000 });
+    const { planned_item: paused } = await createPlannedItem(account.id, {
+      date: '2026-09-01',
+      title: 'Paused gear',
+      amount_minor: -2000,
+      category: 'Home',
+      active: false,
+    });
+    const { operation } = await createOperation(account.id, {
+      date: '2026-09-01',
+      item: 'Paused gear',
+      amount_minor: -2000,
+      category: 'Home',
+    });
+
+    // Cannot fulfill-existing while paused
+    const blocked = await api('POST', `/api/v2/planned-items/${paused.id}/fulfill-existing`, {
+      operation_id: operation.id,
+    });
+    expect(blocked.status).toBe(409);
+    expect((await errorBody(blocked)).code).toBe('PLANNED_ITEM_INACTIVE_FULFILL');
+    expect(await balanceOf(account.id)).toBe(98000);
+
+    // Concurrent pause between snapshot check and CAS batch returns 409 CONCURRENT_UPDATE without linking
+    expect((await api('PATCH', `/api/v2/planned-items/${paused.id}`, { active: true })).status).toBe(200);
+    const activeSnapshotRow = await env.DB.prepare('SELECT * FROM planned_items WHERE id = ?')
+      .bind(paused.id)
+      .first<Record<string, unknown>>();
+    const realBatch = env.DB.batch.bind(env.DB);
+    let racedOnce = false;
+    const spy = vi.spyOn(env.DB, 'batch').mockImplementation((async (statements: D1PreparedStatement[]) => {
+      if (!racedOnce) {
+        racedOnce = true;
+        await env.DB.prepare('UPDATE planned_items SET active = 0 WHERE id = ?').bind(paused.id).run();
+      }
+      return realBatch(statements);
+    }) as never);
+    try {
+      const raced = await api('POST', `/api/v2/planned-items/${paused.id}/fulfill-existing`, {
+        operation_id: operation.id,
+        __mcp_expected_snapshot: { type: 'planned_fulfill', ...activeSnapshotRow },
+      });
+      expect(raced.status).toBe(409);
+      expect((await errorBody(raced)).code).toBe('CONCURRENT_UPDATE');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await env.DB.prepare('SELECT * FROM operation_fulfillment_links WHERE planned_item_id = ?').bind(paused.id).first()).toBeNull();
+
+    // Resume and link existing operation using full snapshot CAS
+    expect((await api('PATCH', `/api/v2/planned-items/${paused.id}`, { active: true })).status).toBe(200);
+    const freshRow = await env.DB.prepare('SELECT * FROM planned_items WHERE id = ?')
+      .bind(paused.id)
+      .first<Record<string, unknown>>();
+    const linked = await api('POST', `/api/v2/planned-items/${paused.id}/fulfill-existing`, {
+      operation_id: operation.id,
+      __mcp_expected_snapshot: { type: 'planned_fulfill', ...freshRow },
+    });
+    expect(linked.status).toBe(201);
+    expect((await linked.json()) as Record<string, unknown>).toMatchObject({
+      status: 'linked',
+      planned_item: { id: paused.id, done: true, active: true, fulfillment: { type: 'linked', operation_id: operation.id } },
+    });
+
+    // Pausing a linked-fact done item hits PLANNED_ITEM_DONE_CANNOT_PAUSE before linked-fact check
+    const pauseLinked = await api('PATCH', `/api/v2/planned-items/${paused.id}`, { active: false });
+    expect(pauseLinked.status).toBe(409);
+    expect((await errorBody(pauseLinked)).code).toBe('PLANNED_ITEM_DONE_CANNOT_PAUSE');
+
+    // Atomic reopen + pause unlinks without touching operation or balance
+    const unlinkPause = await api('PATCH', `/api/v2/planned-items/${paused.id}`, { done: false, active: false });
+    expect(unlinkPause.status).toBe(200);
+    expect((await unlinkPause.json()) as Record<string, unknown>).toMatchObject({
+      planned_item: { id: paused.id, done: false, active: false, fulfillment: null },
+    });
+    expect(await listOperations()).toHaveLength(1);
+    expect(await balanceOf(account.id)).toBe(98000);
+
+    // Atomic resume + materialize creates operation and moves balance, then reopen + pause reverses it
+    const resumeMaterialize = await api('PATCH', `/api/v2/planned-items/${paused.id}`, { active: true, done: true });
+    expect(resumeMaterialize.status).toBe(200);
+    expect((await resumeMaterialize.json()) as Record<string, unknown>).toMatchObject({
+      planned_item: { id: paused.id, done: true, active: true },
+    });
+    expect(await listOperations()).toHaveLength(2);
+    expect(await balanceOf(account.id)).toBe(96000);
+
+    const undoPause = await api('PATCH', `/api/v2/planned-items/${paused.id}`, { done: false, active: false });
+    expect(undoPause.status).toBe(200);
+    expect(await listOperations()).toHaveLength(1);
+    expect(await balanceOf(account.id)).toBe(98000);
+  });
 });

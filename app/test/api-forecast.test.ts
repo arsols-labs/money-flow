@@ -18,6 +18,8 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await env.DB.batch([
+    env.DB.prepare('DELETE FROM operation_fulfillment_links'),
+    env.DB.prepare('DELETE FROM recurring_period_fulfillments'),
     env.DB.prepare('DELETE FROM operations'),
     env.DB.prepare('DELETE FROM planned_items'),
     env.DB.prepare('DELETE FROM recurring_items'),
@@ -115,6 +117,7 @@ describe('GET /forecast — days validation', () => {
       lowest: null,
       accounts: [],
       upcoming: [],
+      paused_upcoming: [],
       warnings: [],
       missing_rates: [],
     });
@@ -339,8 +342,127 @@ describe('Pulse payment calendar', () => {
       expect(body.series[0].overall_minor).toBe(92_000); // 3 + 2 + 3 periods, unchanged projection.
       await env.DB.prepare('UPDATE accounts SET archived = 1 WHERE id = ?').bind(account.id).run();
       const archived = await api('GET', '/api/v2/forecast');
-      expect((await archived.json() as Record<string, any>).upcoming).toEqual([]);
+      const archivedBody = (await archived.json()) as Record<string, any>;
+      expect(archivedBody.upcoming).toEqual([]);
+      expect(archivedBody.paused_upcoming).toEqual([]);
     } finally { vi.useRealTimers(); }
+  });
+
+  it('excludes paused planned and recurring items from forecast math while returning them in paused_upcoming', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-08-12T00:00:00Z'));
+      const usd = await createAccount({ name: 'Main USD', currency: 'USD', balance_minor: 100_000 });
+      const chf = await createAccount({ name: 'Swiss CHF', currency: 'CHF', balance_minor: 50_000 });
+
+      // Paused planned item in unrated currency should not trigger missing_rates via flows,
+      // yet appears in paused_upcoming with amount_base_minor: null
+      const pausedChf = await api('POST', '/api/v2/planned-items', {
+        date: '2026-08-20',
+        title: 'Paused CHF plan',
+        amount_minor: -5000,
+        account_id: chf.id,
+        active: false,
+      });
+      expect(pausedChf.status).toBe(201);
+
+      const activePlanned = await api('POST', '/api/v2/planned-items', {
+        date: '2026-08-18',
+        title: 'Large laptop',
+        amount_minor: -90_000,
+        account_id: usd.id,
+      });
+      expect(activePlanned.status).toBe(201);
+      const activePlannedId = ((await activePlanned.json()) as { planned_item: { id: number } }).planned_item.id;
+
+      // Beyond 30-day upcoming window (2026-09-12) -> excluded from paused_upcoming
+      expect((await api('POST', '/api/v2/planned-items', {
+        date: '2026-09-12',
+        title: 'Far paused plan',
+        amount_minor: -10_000,
+        account_id: usd.id,
+        active: false,
+      })).status).toBe(201);
+
+      // Finished recurring rule (end_date settled via close-period -> active = 0 with fulfillment row):
+      // must NOT appear in paused_upcoming (use a dedicated 1,500 account so net balance stays 100,000)
+      const endedAcc = await createAccount({ name: 'Ended USD', currency: 'USD', balance_minor: 1500 });
+      const endedRec = await api('POST', '/api/v2/recurring-items', {
+        title: 'Ended subscription',
+        amount_minor: -1500,
+        account_id: endedAcc.id,
+        frequency: 'monthly',
+        day_of_month: 15,
+        next_due_date: '2026-08-15',
+        end_date: '2026-08-15',
+      });
+      expect(endedRec.status).toBe(201);
+      const endedRecId = ((await endedRec.json()) as { recurring_item: { id: number } }).recurring_item.id;
+      const closedEnded = await api('POST', `/api/v2/recurring-items/${endedRecId}/close-period`, {});
+      expect(closedEnded.status).toBe(201);
+      expect(((await closedEnded.json()) as { recurring_item: { active: boolean } }).recurring_item.active).toBe(false);
+
+      // Paused overdue recurring rule: 1 row in paused_upcoming at next_due_date, not expanded
+      const pausedRec = await api('POST', '/api/v2/recurring-items', {
+        title: 'Paused gym',
+        amount_minor: -4000,
+        account_id: usd.id,
+        frequency: 'monthly',
+        day_of_month: 1,
+        next_due_date: '2026-07-01',
+        active: false,
+      });
+      expect(pausedRec.status).toBe(201);
+      const pausedRecId = ((await pausedRec.json()) as { recurring_item: { id: number } }).recurring_item.id;
+
+      // Active baseline: includes Large laptop (-90,000), cash_flow_minor = -90,000
+      const f1 = (await (await api('GET', '/api/v2/forecast?days=30')).json()) as Record<string, any>;
+      expect(f1.cash_flow_minor).toBe(-90_000);
+      expect(f1.upcoming.map((u: any) => u.title)).toEqual(['Large laptop']);
+      expect(f1.paused_upcoming).toEqual([
+        {
+          date: '2026-07-01',
+          title: 'Paused gym',
+          amount_minor: -4000,
+          currency: 'USD',
+          account_id: usd.id,
+          account_name: 'Main USD',
+          kind: 'recurring',
+          source_id: pausedRecId,
+          occurrence_count: 1,
+          amount_base_minor: -4000,
+        },
+        {
+          date: '2026-08-20',
+          title: 'Paused CHF plan',
+          amount_minor: -5000,
+          currency: 'CHF',
+          account_id: chf.id,
+          account_name: 'Swiss CHF',
+          kind: 'planned',
+          source_id: expect.any(Number),
+          occurrence_count: 1,
+          amount_base_minor: null,
+        },
+      ]);
+
+      // Pause Large laptop -> cash flow becomes 0, moves into paused_upcoming sorted by date
+      expect((await api('PATCH', `/api/v2/planned-items/${activePlannedId}`, { active: false })).status).toBe(200);
+      const f2 = (await (await api('GET', '/api/v2/forecast?days=30')).json()) as Record<string, any>;
+      expect(f2.cash_flow_minor).toBe(0);
+      expect(f2.series[0].overall_minor).toBe(100_000);
+      expect(f2.upcoming).toEqual([]);
+      expect(f2.paused_upcoming.map((p: any) => p.title)).toEqual(['Paused gym', 'Large laptop', 'Paused CHF plan']);
+
+      // Resume Large laptop -> cash flow returns to -90,000 and leaves paused_upcoming
+      expect((await api('PATCH', `/api/v2/planned-items/${activePlannedId}`, { active: true })).status).toBe(200);
+      const f3 = (await (await api('GET', '/api/v2/forecast?days=30')).json()) as Record<string, any>;
+      expect(f3.cash_flow_minor).toBe(-90_000);
+      expect(f3.upcoming.map((u: any) => u.title)).toEqual(['Large laptop']);
+      expect(f3.paused_upcoming.map((p: any) => p.title)).toEqual(['Paused gym', 'Paused CHF plan']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

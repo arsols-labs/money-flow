@@ -74,6 +74,7 @@ export const DEFAULT_PULSE_FILTERS = {
   upcomingFilter: 'all',
   accountsGroupMode: 'owner',
   upcomingOpen: true,
+  pausedUpcomingOpen: false,
   accountsOpen: true,
 };
 
@@ -252,6 +253,9 @@ export function loadPulseFilters() {
       upcomingOpen: typeof parsed.upcomingOpen === 'boolean'
         ? parsed.upcomingOpen
         : DEFAULT_PULSE_FILTERS.upcomingOpen,
+      pausedUpcomingOpen: typeof parsed.pausedUpcomingOpen === 'boolean'
+        ? parsed.pausedUpcomingOpen
+        : DEFAULT_PULSE_FILTERS.pausedUpcomingOpen,
       accountsOpen: typeof parsed.accountsOpen === 'boolean'
         ? parsed.accountsOpen
         : DEFAULT_PULSE_FILTERS.accountsOpen,

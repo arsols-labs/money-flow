@@ -580,13 +580,13 @@ async function listAllBoundedOperations(rpcClient, clean) {
     // Planned items write parity
     createPlannedItem: (payload) =>
       executeWrite('planned_item_add', sanitizeDefinedFields(payload, [
-        'date', 'title', 'amount_minor', 'account_id', 'currency', 'category', 'done',
+        'date', 'title', 'amount_minor', 'account_id', 'currency', 'category', 'done', 'active',
       ])),
     updatePlannedItem: (id, patch) =>
       executeWrite('planned_item_update', {
         planned_item_id: id,
         ...sanitizeNullablePatchFields(patch, [
-          'date', 'title', 'amount_minor', 'currency', 'account_id', 'category', 'done',
+          'date', 'title', 'amount_minor', 'currency', 'account_id', 'category', 'done', 'active',
         ]),
       }),
     deletePlannedItem: (id) => executeWrite('planned_item_delete', { planned_item_id: id }),
